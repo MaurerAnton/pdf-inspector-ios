@@ -161,7 +161,7 @@ public final class PDFFont: Equatable, @unchecked Sendable {
         if let w = widths[code] { return w }
         if defaultWidth > 0 && defaultWidth != 500 { return defaultWidth }
         let ascii = Character(UnicodeScalar(UInt8(code & 0xFF)))
-        return standardWidth(for: ascii, fontName: baseFontName)
+        return PDFFont.standardWidth(for: ascii, fontName: baseFontName)
     }
 
     public func stringWidth(_ text: String) -> Float {

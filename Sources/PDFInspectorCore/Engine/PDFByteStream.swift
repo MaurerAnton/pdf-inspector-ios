@@ -66,7 +66,9 @@ public enum Flate {
         let bound = Int(deflateBound(&stream, uLong(input.count))) + 64
         var output = [UInt8](repeating: 0, count: max(bound, 64))
 
-        let destLen: Int = try input.withUnsafeBytes { rawBuf in
+        var destLen = 0
+        var failed = false
+        input.withUnsafeBytes { rawBuf in
             output.withUnsafeMutableBytes { outBuf in
                 if let srcBase = rawBuf.bindMemory(to: Bytef.self).baseAddress {
                     stream.next_in = UnsafeMutablePointer(mutating: srcBase)
@@ -78,11 +80,15 @@ public enum Flate {
                 stream.next_out = outBuf.bindMemory(to: Bytef.self).baseAddress
                 stream.avail_out = uInt(output.count)
                 let status = deflate(&stream, Z_FINISH)
-                guard status == Z_STREAM_END else {
-                    throw FlateError.compressionFailed
+                if status == Z_STREAM_END {
+                    destLen = Int(stream.total_out)
+                } else {
+                    failed = true
                 }
-                return Int(stream.total_out)
             }
+        }
+        if failed {
+            throw FlateError.compressionFailed
         }
         return Array(output[0..<destLen])
     }

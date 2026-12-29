@@ -4,6 +4,7 @@
 // Swift port Copyright (c) 2026 Anton Maurer (AGPL-3.0-only)
 
 import XCTest
+import UIKit
 @testable import PDFInspectorCore
 
 @MainActor

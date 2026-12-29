@@ -38,7 +38,7 @@ final class PDFInspectorUITests: XCTestCase {
         let debugButton = app.buttons["toolbar.debugButton"]
         XCTAssertTrue(debugButton.exists)
         debugButton.tap()
-        let debugOverlay = app.otherElements["debugOverlay.container"]
+        let debugOverlay = app.descendants(matching: .any)["debugOverlay.container"]
         XCTAssertTrue(debugOverlay.waitForExistence(timeout: 5), "Debug overlay should show")
         debugOverlay.tap()
 

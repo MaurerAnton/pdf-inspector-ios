@@ -173,7 +173,9 @@ public struct PageResources: Equatable, Sendable {
             switch family {
             case "Separation":
                 let colorant = arr.count > 1 ? (arr[1].nameValue ?? "Spot") : "Spot"
-                let alt = arr.count > 2 ? resolveColorSpaceObject(arr[2], parser: parser).0 : DeviceRGBColorSpace()
+                let alt: any PDFColorSpaceProtocol = arr.count > 2
+                    ? resolveColorSpaceObject(arr[2], parser: parser).0
+                    : DeviceRGBColorSpace()
                 return (SeparationColorSpace(colorantName: colorant, alternate: alt), nil, "Separation (\(colorant))")
             case "ICCBased":
                 var nComps = 3

@@ -143,7 +143,6 @@ struct PdfCanvasView: View {
                         extraRows: debugRows,
                         onDismiss: { showDebug = false }
                     )
-                    .accessibilityIdentifier("canvas.debugOverlay")
                 }
             }
             .frame(width: viewportW, height: viewportH)
