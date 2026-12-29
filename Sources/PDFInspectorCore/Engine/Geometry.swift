@@ -91,7 +91,7 @@ public struct Affine: Equatable, Sendable {
 }
 
 /// Axis-aligned bounds in PDF user space (`y` grows upward).
-public final class Bounds: Equatable, Sendable {
+public final class Bounds: Equatable, @unchecked Sendable {
     public var minX: Float
     public var minY: Float
     public var maxX: Float

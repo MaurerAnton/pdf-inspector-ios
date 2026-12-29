@@ -81,13 +81,11 @@ public final class PDFDocumentSession {
         }
         for ref in pageReferences {
             maxNum = max(maxNum, ref.number)
-            if let page = parser.loadPage(reference: ref, index: 0),
-               let maxContent = page.contentObjectNumbers.max() {
+            let page = parser.loadPage(reference: ref, index: 0)
+            if let maxContent = page.contentObjectNumbers.max() {
                 maxNum = max(maxNum, maxContent)
             }
-            if let page = parser.loadPage(reference: ref, index: 0) {
-                pageContents[ref.number] = page.contentBytes
-            }
+            pageContents[ref.number] = page.contentBytes
         }
         // Also scan all object numbers from trailer Size.
         if let size = parser.trailerDictionary["Size"]?.intValue {

@@ -82,9 +82,7 @@ public struct PageResources: Equatable, Sendable {
         if let csDict = parser.resolveDictionary(resDict["ColorSpace"] ?? .null) {
             for (name, obj) in csDict.entries {
                 let (resolvedCS, csName, label) = resolveColorSpaceObject(obj, parser: parser)
-                if let cs = resolvedCS {
-                    resources.colorSpaces[name] = cs
-                }
+                resources.colorSpaces[name] = resolvedCS
                 resources.colorSpaceLabels[name] = label ?? csName ?? name
             }
         }
@@ -124,18 +122,28 @@ public struct PageResources: Equatable, Sendable {
         let italicAngle = parser.resolve(dict["ItalicAngle"] ?? .null).floatValue ?? 0
         let fontWeight = parser.resolve(dict["FontWeight"] ?? .null).floatValue ?? (isForceBold ? 700 : 400)
         var panose: PDFPanoseClassification?
-        if let panoseObj = parser.resolve(dict["Panose"] ?? .null)?.stringBytes, panoseObj.count >= 10 {
+        if let panoseObj = parser.resolve(dict["Panose"] ?? .null).stringBytes, panoseObj.count >= 10 {
+            let fk: Int = Int(panoseObj[0])
+            let ss: Int = Int(panoseObj[1])
+            let wt: Int = Int(panoseObj[2])
+            let pr: Int = Int(panoseObj[3])
+            let ct: Int = Int(panoseObj[4])
+            let sv: Int = Int(panoseObj[5])
+            let asv: Int = Int(panoseObj[6])
+            let lf: Int = Int(panoseObj[7])
+            let ml: Int = Int(panoseObj[8])
+            let xh: Int = Int(panoseObj[9])
             panose = PDFPanoseClassification(
-                familyKind: Int(panoseObj[0]),
-                serifStyle: Int(panoseObj[1]),
-                weight: Int(panoseObj[2]),
-                proportion: Int(panoseObj[3]),
-                contrast: Int(panoseObj[4]),
-                strokeVariation: Int(panoseObj[5]),
-                armStyle: Int(panoseObj[6]),
-                letterForm: Int(panoseObj[7]),
-                midline: Int(panoseObj[8]),
-                xHeight: Int(panoseObj[9])
+                familyKind: fk,
+                serifStyle: ss,
+                weight: wt,
+                proportion: pr,
+                contrast: ct,
+                strokeVariation: sv,
+                armStyle: asv,
+                letterForm: lf,
+                midline: ml,
+                xHeight: xh
             )
         }
         return PDFFontDescriptor(
@@ -155,18 +163,18 @@ public struct PageResources: Equatable, Sendable {
         parser: PDFParser?
     ) -> (any PDFColorSpaceProtocol, String?, String?) {
         if case .name(let n) = obj {
-            return colorSpaceByName(n), n, describeName(n)
+            return (colorSpaceByName(n), n, describeName(n))
         }
         let resolved = parser?.resolve(obj) ?? obj
         if case .name(let n) = resolved {
-            return colorSpaceByName(n), n, describeName(n)
+            return (colorSpaceByName(n), n, describeName(n))
         }
         if case .array(let arr) = resolved, let family = arr.first?.nameValue {
             switch family {
             case "Separation":
                 let colorant = arr.count > 1 ? (arr[1].nameValue ?? "Spot") : "Spot"
                 let alt = arr.count > 2 ? resolveColorSpaceObject(arr[2], parser: parser).0 : DeviceRGBColorSpace()
-                return SeparationColorSpace(colorantName: colorant, alternate: alt), nil, "Separation (\(colorant))"
+                return (SeparationColorSpace(colorantName: colorant, alternate: alt), nil, "Separation (\(colorant))")
             case "ICCBased":
                 var nComps = 3
                 var profileName: String?
@@ -177,7 +185,7 @@ public struct PageResources: Equatable, Sendable {
                         alt = colorSpaceByName(profile)
                     }
                 }
-                return ICCBasedColorSpace(numberOfComponents: nComps, alternate: alt, profileName: profileName), nil, "ICCBased"
+                return (ICCBasedColorSpace(numberOfComponents: nComps, alternate: alt, profileName: profileName), nil, "ICCBased")
             case "Indexed":
                 var base: any PDFColorSpaceProtocol = DeviceRGBColorSpace()
                 var hival = 255
@@ -192,13 +200,13 @@ public struct PageResources: Equatable, Sendable {
                         lookup = parser?.decodeStreamData(d, rawData: raw) ?? raw
                     }
                 }
-                return IndexedColorSpace(base: base, hival: hival, lookup: lookup), nil, "Indexed"
+                return (IndexedColorSpace(base: base, hival: hival, lookup: lookup), nil, "Indexed")
             case "CalRGB":
-                return CalRGBColorSpace(), nil, "CalRGB"
+                return (CalRGBColorSpace(), nil, "CalRGB")
             case "CalGray":
-                return CalGrayColorSpace(), nil, "CalGray"
+                return (CalGrayColorSpace(), nil, "CalGray")
             default:
-                return colorSpaceByName(family), nil, family
+                return (colorSpaceByName(family), nil, family)
             }
         }
         return (DeviceRGBColorSpace(), nil, nil)
