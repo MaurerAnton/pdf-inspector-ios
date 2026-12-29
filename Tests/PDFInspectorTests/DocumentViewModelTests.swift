@@ -5,6 +5,7 @@
 
 import XCTest
 import UIKit
+import CoreText
 @testable import PDFInspectorCore
 
 @MainActor
@@ -126,10 +127,70 @@ final class DocumentViewModelTests: XCTestCase {
         let vm = PDFDocumentViewModel()
         await vm.openSampleDocument()
         XCTAssertTrue(vm.state.hasDocument)
+        let path = vm.state.page!.leaves.first(where: { $0.kind == .path })!
+        vm.beginEdit(id: path.id)
+        await vm.applyEdit(EditRequest(dx: 10))
+        XCTAssertTrue(vm.state.dirty)
+        XCTAssertTrue(vm.state.canUndo)
+
         vm.closeDocument()
         XCTAssertFalse(vm.state.hasDocument)
         XCTAssertNil(vm.state.page)
         XCTAssertNil(vm.state.pageImage)
+        XCTAssertNil(vm.documentSession)
+        XCTAssertNil(vm.parsed)
+        XCTAssertFalse(vm.state.dirty)
+        XCTAssertFalse(vm.state.canUndo)
+        XCTAssertFalse(vm.state.canRedo)
+        XCTAssertEqual(vm.state.fileName, "")
+    }
+
+    func testImportRealTTFFontIncrementsFontCatalogTickAndUpdatesOptionsLive() throws {
+        let customDir = FileManager.default.temporaryDirectory.appendingPathComponent("vm-font-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: customDir) }
+        let catalog = FontCatalog(customDirectory: customDir)
+        let vm = PDFDocumentViewModel(fontCatalog: catalog)
+        await vm.openSampleDocument()
+
+        let beforeTick = vm.state.fontCatalogTick
+        let beforeOptions = catalog.options()
+
+        // Copy a real bundled TTF to a staged file and import it as a custom font
+        let bundledData = try XCTUnwrap(catalog.loadEmbeddedData(id: "bundled:LiberationSans-Regular"))
+        let staged = FileManager.default.temporaryDirectory.appendingPathComponent("UserImport-\(UUID().uuidString).ttf")
+        try bundledData.write(to: staged)
+        defer { try? FileManager.default.removeItem(at: staged) }
+
+        vm.importFont(from: staged)
+        XCTAssertEqual(vm.state.fontCatalogTick, beforeTick + 1, "fontCatalogTick must increment on custom font import")
+        XCTAssertEqual(vm.state.statusMessage, "Font added")
+
+        let afterOptions = catalog.options()
+        XCTAssertEqual(afterOptions.count, beforeOptions.count + 1)
+        XCTAssertTrue(afterOptions.contains { $0.source == .custom && $0.id == "custom:\(staged.lastPathComponent)" })
+
+        // Re-open edit target for a text run and confirm live options include the newly imported custom font
+        let textLeaf = vm.state.page!.leaves.first(where: { $0.kind == .text })!
+        vm.beginEdit(id: textLeaf.id)
+        let target = try XCTUnwrap(vm.editTarget())
+        XCTAssertTrue(target.fontOptions.contains { $0.source == .custom && $0.displayName.contains("UserImport") })
+    }
+
+    func testInlineFontFaceScaleAndCoreTextForSampleTextRun() async throws {
+        let vm = PDFDocumentViewModel()
+        await vm.openSampleDocument()
+        let textLeaf = vm.state.page!.leaves.first(where: { $0.kind == .text })!
+        let run = try XCTUnwrap(textLeaf.children.first)
+
+        let face = try XCTUnwrap(vm.inlineFontFace(id: run.id))
+        XCTAssertEqual(face, .asset("Fonts/LiberationSans-Regular.ttf"))
+
+        let scale = vm.inlineFontScale(id: run.id)
+        XCTAssertGreaterThanOrEqual(scale, 0.5)
+        XCTAssertLessThanOrEqual(scale, 2.0)
+
+        let ctFont = try XCTUnwrap(vm.inlineCoreTextFont(id: run.id, size: 18))
+        XCTAssertGreaterThan(CTFontGetGlyphCount(ctFont), 100)
     }
 
     func testThemePreferencesPersistence() {

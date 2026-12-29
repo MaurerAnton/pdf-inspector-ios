@@ -4,6 +4,8 @@
 // Swift port Copyright (c) 2026 Anton Maurer (AGPL-3.0-only)
 
 import Foundation
+import CoreGraphics
+import CoreText
 
 public let AUTO_FONT_ID = "auto"
 
@@ -46,19 +48,22 @@ public enum FaceSource: Equatable, Sendable {
     case fileFace(String)
 }
 
-/// Supplies replacement fonts for text edits from bundled Liberation/Latin Modern fonts,
-/// device system fonts, and user-imported fonts stored in Documents/fonts.
+/// Supplies replacement fonts for text edits from all 53 bundled Liberation/Carlito/Caladea/
+/// Gelasio/LatinModern/URW TTF files, device system fonts, and user-imported fonts stored
+/// in Documents/fonts, with real TrueType Unicode cmap, hmtx metrics, and CoreText bridging.
 public final class FontCatalog: @unchecked Sendable {
-    private let customDir: URL
+    public let customDir: URL
+    private let resourceBundle: Bundle?
     private let bundled: [Entry]
     private let system: [Entry]
+    private let systemFileMap: [String: URL]
 
     private struct Entry {
         let id: String
         let displayName: String
         let source: FontSource
         let embedSubset: Bool
-        let load: () -> PDFFont?
+        let load: (String?, String?) -> PDFFont?
     }
 
     private static let bundledDefs: [(String, String)] = [
@@ -117,24 +122,24 @@ public final class FontCatalog: @unchecked Sendable {
         ("Z003-Regular", "URW Chancery"),
     ]
 
-    private static let systemDefs: [(String, String)] = [
-        ("system:Helvetica", "Helvetica"),
-        ("system:Helvetica-Bold", "Helvetica Bold"),
-        ("system:Helvetica-Oblique", "Helvetica Italic"),
-        ("system:Helvetica-BoldOblique", "Helvetica Bold Italic"),
-        ("system:TimesNewRoman", "Times New Roman"),
-        ("system:TimesNewRoman-Bold", "Times New Roman Bold"),
-        ("system:TimesNewRoman-Italic", "Times New Roman Italic"),
-        ("system:TimesNewRoman-BoldItalic", "Times New Roman Bold Italic"),
-        ("system:Courier", "Courier"),
-        ("system:Courier-Bold", "Courier Bold"),
-        ("system:Courier-Oblique", "Courier Italic"),
-        ("system:Courier-BoldOblique", "Courier Bold Italic"),
-        ("system:Georgia", "Georgia"),
-        ("system:Arial", "Arial"),
+    private static let systemDefs: [(String, String, String, Bool, Bool, Bool)] = [
+        ("system:Helvetica", "Helvetica", "Helvetica", false, false, false),
+        ("system:Helvetica-Bold", "Helvetica Bold", "Helvetica-Bold", true, false, false),
+        ("system:Helvetica-Oblique", "Helvetica Italic", "Helvetica-Oblique", false, true, false),
+        ("system:Helvetica-BoldOblique", "Helvetica Bold Italic", "Helvetica-BoldOblique", true, true, false),
+        ("system:TimesNewRoman", "Times New Roman", "TimesNewRomanPSMT", false, false, true),
+        ("system:TimesNewRoman-Bold", "Times New Roman Bold", "TimesNewRomanPS-BoldMT", true, false, true),
+        ("system:TimesNewRoman-Italic", "Times New Roman Italic", "TimesNewRomanPS-ItalicMT", false, true, true),
+        ("system:TimesNewRoman-BoldItalic", "Times New Roman Bold Italic", "TimesNewRomanPS-BoldItalicMT", true, true, true),
+        ("system:Courier", "Courier", "Courier", false, false, true),
+        ("system:Courier-Bold", "Courier Bold", "Courier-Bold", true, false, true),
+        ("system:Courier-Oblique", "Courier Italic", "Courier-Oblique", false, true, true),
+        ("system:Courier-BoldOblique", "Courier Bold Italic", "Courier-BoldOblique", true, true, true),
+        ("system:Georgia", "Georgia", "Georgia", false, false, true),
+        ("system:Arial", "Arial", "ArialMT", false, false, false),
     ]
 
-    public init(customDirectory: URL? = nil) {
+    public init(customDirectory: URL? = nil, bundle: Bundle? = nil) {
         if let dir = customDirectory {
             self.customDir = dir
         } else {
@@ -142,17 +147,47 @@ public final class FontCatalog: @unchecked Sendable {
                 ?? URL(fileURLWithPath: NSTemporaryDirectory())
             self.customDir = docs.appendingPathComponent("fonts", isDirectory: true)
         }
+        self.resourceBundle = bundle
         try? FileManager.default.createDirectory(at: customDir, withIntermediateDirectories: true)
 
+        let sysFileMap = FontCatalog.buildSystemFontFileMap()
+        self.systemFileMap = sysFileMap
+
         self.bundled = FontCatalog.bundledDefs.map { file, label in
-            Entry(id: "bundled:\(file)", displayName: label, source: .bundled, embedSubset: false) {
-                PDFFontCatalog.makePDFFont(baseName: file, resourceName: nil)
+            Entry(id: "bundled:\(file)", displayName: label, source: .bundled, embedSubset: false) { resName, _ in
+                let tt = FontCatalog.loadBundledTrueType(named: file, bundle: bundle)
+                return PDFFontCatalog.makePDFFont(
+                    baseName: file,
+                    resourceName: resName,
+                    trueType: tt
+                )
             }
         }
-        self.system = FontCatalog.systemDefs.map { sid, label in
-            Entry(id: sid, displayName: label, source: .system, embedSubset: false) {
-                let base = sid.replacingOccurrences(of: "system:", with: "")
-                return PDFFontCatalog.makePDFFont(baseName: base, resourceName: nil)
+
+        self.system = FontCatalog.systemDefs.map { sid, label, psName, bold, italic, fixed in
+            Entry(id: sid, displayName: label, source: .system, embedSubset: false) { resName, _ in
+                let fileURL = sysFileMap[sid]
+                var tt: TrueTypeFont?
+                if let url = fileURL, let data = try? Data(contentsOf: url) {
+                    tt = TrueTypeFont(data: data)
+                }
+                if let tt {
+                    return PDFFontCatalog.makePDFFont(
+                        baseName: psName,
+                        resourceName: resName,
+                        trueType: tt
+                    )
+                }
+                let descriptor = PDFFontDescriptor(
+                    fontName: psName,
+                    isForceBold: bold,
+                    fontWeight: bold ? 700 : 400,
+                    isItalic: italic,
+                    italicAngle: italic ? -12 : 0,
+                    isFixedPitch: fixed,
+                    isSerif: psName.lowercased().contains("times") || psName.lowercased().contains("georgia")
+                )
+                return PDFFont(baseFontName: psName, fontDescriptor: descriptor, resourceName: resName)
             }
         }
     }
@@ -166,8 +201,89 @@ public final class FontCatalog: @unchecked Sendable {
     }
 
     public func resolve(_ id: String) -> PDFFont? {
-        if let entry = findEntry(id) {
-            return entry.load()
+        resolve(id: id, resourceName: nil)
+    }
+
+    public func resolve(id: String, resourceName: String?) -> PDFFont? {
+        guard let entry = findEntry(id) else { return nil }
+        if let font = entry.load(resourceName, customDir.path) {
+            return font
+        }
+        return nil
+    }
+
+    public func loadTrueType(id: String) -> TrueTypeFont? {
+        if id.hasPrefix("bundled:") {
+            let file = String(id.dropFirst("bundled:".count))
+            return FontCatalog.loadBundledTrueType(named: file, bundle: resourceBundle)
+        }
+        if id.hasPrefix("system:"), let url = systemFileMap[id],
+           let data = try? Data(contentsOf: url) {
+            return TrueTypeFont(data: data)
+        }
+        if id.hasPrefix("custom:") {
+            let name = String(id.dropFirst("custom:".count))
+            let url = customDir.appendingPathComponent(name)
+            if let data = try? Data(contentsOf: url) {
+                return TrueTypeFont(data: data)
+            }
+        }
+        return nil
+    }
+
+    public func loadEmbeddedData(id: String) -> Data? {
+        if id.hasPrefix("bundled:") {
+            let file = String(id.dropFirst("bundled:".count))
+            return FontCatalog.loadBundledData(named: file, bundle: resourceBundle)
+        }
+        if id.hasPrefix("system:"), let url = systemFileMap[id] {
+            return try? Data(contentsOf: url)
+        }
+        if id.hasPrefix("custom:") {
+            let name = String(id.dropFirst("custom:".count))
+            let url = customDir.appendingPathComponent(name)
+            return try? Data(contentsOf: url)
+        }
+        return nil
+    }
+
+    public func loadCoreTextFont(face: FaceSource, size: CGFloat) -> CTFont? {
+        switch face {
+        case .asset(let path):
+            let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            if let tt = FontCatalog.loadBundledTrueType(named: stem, bundle: resourceBundle),
+               let ct = tt.makeCTFont(size: size) {
+                return ct
+            }
+            return nil
+        case .fileFace(let path):
+            let url = URL(fileURLWithPath: path)
+            if let data = try? Data(contentsOf: url) {
+                if let tt = TrueTypeFont(data: data), let ct = tt.makeCTFont(size: size) {
+                    return ct
+                }
+                if let provider = CGDataProvider(data: data as CFData),
+                   let cgFont = CGFont(provider) {
+                    return CTFontCreateWithGraphicsFont(cgFont, size, nil, nil)
+                }
+            }
+            let stem = (url.lastPathComponent as NSString).deletingPathExtension
+            return CTFontCreateWithName(stem as CFString, size, nil)
+        }
+    }
+
+    public func loadCoreTextFont(id: String, size: CGFloat) -> CTFont? {
+        if let tt = loadTrueType(id: id), let ct = tt.makeCTFont(size: size) {
+            return ct
+        }
+        if id.hasPrefix("system:") {
+            let ps = String(id.dropFirst("system:".count))
+            return CTFontCreateWithName(ps as CFString, size, nil)
+        }
+        if let data = loadEmbeddedData(id: id),
+           let provider = CGDataProvider(data: data as CFData),
+           let cgFont = CGFont(provider) {
+            return CTFontCreateWithGraphicsFont(cgFont, size, nil, nil)
         }
         return nil
     }
@@ -198,58 +314,7 @@ public final class FontCatalog: @unchecked Sendable {
         )
     }
 
-    /// Scale for the substitute's point size so its advance widths match the original's.
-    public func widthScale(original: PDFFont?, id: String) -> Float {
-        guard let original, id.hasPrefix("bundled:") else { return 1.0 }
-        let file = String(id.dropFirst("bundled:".count))
-        let family = file.components(separatedBy: "-").first ?? file
-        guard let cand = FontCatalog.widthTable[family] else { return 1.0 }
-        let refChars = Array(FontCatalog.widthRef)
-        var oSum: Float = 0
-        var cSum: Float = 0
-        var n = 0
-        for i in 0..<min(refChars.count, cand.count) {
-            let w = original.stringWidth(String(refChars[i]))
-            if w > 0 {
-                oSum += w
-                cSum += cand[i]
-                n += 1
-            }
-        }
-        guard n >= 4 && cSum > 0 else { return 1.0 }
-        return min(2.0, max(0.5, oSum / cSum))
-    }
-
-    public func autoMatchFace(original: PDFFont?) -> FaceSource? {
-        guard let id = autoMatchId(original: original) else { return nil }
-        return faceFor(id: id)
-    }
-
-    public func faceFor(id: String) -> FaceSource? {
-        if id.hasPrefix("bundled:") {
-            let name = String(id.dropFirst("bundled:".count))
-            return .asset("fonts/\(name).ttf")
-        }
-        if id.hasPrefix("system:") {
-            let path = String(id.dropFirst("system:".count))
-            if path.lowercased().hasSuffix(".ttc") { return nil }
-            return .fileFace(path)
-        }
-        if id.hasPrefix("custom:") {
-            let name = String(id.dropFirst("custom:".count))
-            if name.lowercased().hasSuffix(".ttc") { return nil }
-            return .fileFace(customDir.appendingPathComponent(name).path)
-        }
-        return nil
-    }
-
-    private struct Match {
-        let id: String
-        let confident: Bool
-        let step: String
-        let detail: String?
-    }
-
+    /// Picks the catalog face whose real TrueType advance widths match the original's most closely.
     private func matchInternal(_ original: PDFFont?) -> Match? {
         guard let original else { return nil }
         let desc = original.fontDescriptor
@@ -276,6 +341,161 @@ public final class FontCatalog: @unchecked Sendable {
         }
         let fam = bucketFamily(desc: desc, lower: lower, panose: panose)
         return Match(id: "bundled:\(fam)-\(styleSuffix(fam, bold: bold, italic: italic))", confident: false, step: "panose", detail: nil)
+    }
+
+    /// Real width profile from the bundled TrueType binary, falling back to static table when unavailable.
+    private func realWidthProfile(for family: String) -> [Float]? {
+        let fileName = "\(family)-Regular"
+        if let tt = FontCatalog.loadBundledTrueType(named: fileName, bundle: resourceBundle) {
+            let refScalars = FontCatalog.widthRef.unicodeScalars.map(\.value)
+            var widths: [Float] = []
+            widths.reserveCapacity(refScalars.count)
+            for cp in refScalars {
+                widths.append(tt.advanceWidth1000(forScalar: cp) ?? 0)
+            }
+            if widths.contains(where: { $0 > 0 }) {
+                return widths
+            }
+        }
+        return FontCatalog.widthTable[family]
+    }
+
+    private func widthMatch(
+        original: PDFFont,
+        desc: PDFFontDescriptor,
+        lower: String,
+        panose: PDFPanoseClassification?
+    ) -> (String, String)? {
+        let refScalars = FontCatalog.widthRef.unicodeScalars.map(\.value)
+        var ow = [Float](repeating: 0, count: refScalars.count)
+        var has = [Bool](repeating: false, count: refScalars.count)
+        var n = 0
+        for i in 0..<refScalars.count {
+            let w: Float
+            if let tt = original.trueType {
+                w = tt.advanceWidth1000(forScalar: refScalars[i]) ?? 0
+            } else if let scalar = Unicode.Scalar(refScalars[i]) {
+                let wVal = original.stringWidth(String(Character(scalar)))
+                w = wVal
+            } else {
+                w = 0
+            }
+            if w > 0 {
+                ow[i] = w
+                has[i] = true
+                n += 1
+            }
+        }
+        if n < FontCatalog.widthMinShared { return nil }
+        var oMean: Float = 0
+        for i in 0..<refScalars.count where has[i] { oMean += ow[i] }
+        oMean /= Float(n)
+        if oMean <= 0 { return nil }
+
+        var best = Float.greatestFiniteMagnitude
+        var second = Float.greatestFiniteMagnitude
+        var bestFam: String?
+        let families = FontCatalog.widthTable.keys.sorted()
+        for fam in families {
+            guard let cw = realWidthProfile(for: fam) else { continue }
+            var cMean: Float = 0
+            for i in 0..<min(refScalars.count, cw.count) where has[i] { cMean += cw[i] }
+            cMean /= Float(n)
+            if cMean <= 0 { continue }
+            var d: Float = 0
+            for i in 0..<min(refScalars.count, cw.count) where has[i] {
+                d += abs(ow[i] / oMean - cw[i] / cMean)
+            }
+            d /= Float(n)
+            if d < best {
+                second = best
+                best = d
+                bestFam = fam
+            } else if d < second {
+                second = d
+            }
+        }
+        guard let fam = bestFam else { return nil }
+        let hint = categoryHint(desc: desc, lower: lower, panose: panose)
+        if best > FontCatalog.widthThresh || (hint != nil && famCategory(fam) != hint) { return nil }
+        return (fam, String(format: "d=%.3f next %.3f", best, second))
+    }
+
+    /// Scale for the substitute's point size so its real TrueType advance widths match the original's.
+    public func widthScale(original: PDFFont?, id: String) -> Float {
+        guard let original, id.hasPrefix("bundled:") else { return 1.0 }
+        let file = String(id.dropFirst("bundled:".count))
+        let family = file.components(separatedBy: "-").first ?? file
+        let refScalars = FontCatalog.widthRef.unicodeScalars.map(\.value)
+        let cand: [Float]
+        let tt = FontCatalog.loadBundledTrueType(named: file, bundle: resourceBundle)
+        if let tt, !refScalars.isEmpty {
+            var computed = refScalars.map { tt.advanceWidth1000(forScalar: $0) ?? 0 }
+            if !computed.contains(where: { $0 > 0 }), let table = FontCatalog.widthTable[family] {
+                computed = table
+            }
+            cand = computed
+        } else if let table = FontCatalog.widthTable[family] {
+            cand = table
+        } else {
+            return 1.0
+        }
+        var oSum: Float = 0
+        var cSum: Float = 0
+        var n = 0
+        for i in 0..<min(refScalars.count, cand.count) {
+            let w: Float
+            if let origTT = original.trueType {
+                w = origTT.advanceWidth1000(forScalar: refScalars[i]) ?? 0
+            } else if let scalar = Unicode.Scalar(refScalars[i]) {
+                w = original.stringWidth(String(Character(scalar)))
+            } else {
+                w = 0
+            }
+            if w > 0 {
+                oSum += w
+                cSum += cand[i]
+                n += 1
+            }
+        }
+        guard n >= 4 && cSum > 0 else { return 1.0 }
+        return min(2.0, max(0.5, oSum / cSum))
+    }
+
+    public func autoMatchFace(original: PDFFont?) -> FaceSource? {
+        guard let id = autoMatchId(original: original) else { return nil }
+        return faceFor(id: id)
+    }
+
+    public func faceFor(id: String) -> FaceSource? {
+        if id.hasPrefix("bundled:") {
+            let name = String(id.dropFirst("bundled:".count))
+            return .asset("Fonts/\(name).ttf")
+        }
+        if id.hasPrefix("system:") {
+            if let url = systemFileMap[id] {
+                if url.pathExtension.lowercased() == "ttc" {
+                    return .fileFace(url.path)
+                }
+                return .fileFace(url.path)
+            }
+            let path = String(id.dropFirst("system:".count))
+            if path.lowercased().hasSuffix(".ttc") { return nil }
+            return .fileFace(path)
+        }
+        if id.hasPrefix("custom:") {
+            let name = String(id.dropFirst("custom:".count))
+            if name.lowercased().hasSuffix(".ttc") { return nil }
+            return .fileFace(customDir.appendingPathComponent(name).path)
+        }
+        return nil
+    }
+
+    private struct Match {
+        let id: String
+        let confident: Bool
+        let step: String
+        let detail: String?
     }
 
     private func normalizeFamily(_ raw: String) -> String {
@@ -357,57 +577,6 @@ public final class FontCatalog: @unchecked Sendable {
         return serif ? "LiberationSerif" : "LiberationSans"
     }
 
-    private func widthMatch(
-        original: PDFFont,
-        desc: PDFFontDescriptor,
-        lower: String,
-        panose: PDFPanoseClassification?
-    ) -> (String, String)? {
-        let refChars = Array(FontCatalog.widthRef)
-        var ow = [Float](repeating: 0, count: refChars.count)
-        var has = [Bool](repeating: false, count: refChars.count)
-        var n = 0
-        for i in 0..<refChars.count {
-            let w = original.stringWidth(String(refChars[i]))
-            if w > 0 {
-                ow[i] = w
-                has[i] = true
-                n += 1
-            }
-        }
-        if n < FontCatalog.widthMinShared { return nil }
-        var oMean: Float = 0
-        for i in 0..<refChars.count where has[i] { oMean += ow[i] }
-        oMean /= Float(n)
-        if oMean <= 0 { return nil }
-
-        var best = Float.greatestFiniteMagnitude
-        var second = Float.greatestFiniteMagnitude
-        var bestFam: String?
-        for (fam, cw) in FontCatalog.widthTable {
-            var cMean: Float = 0
-            for i in 0..<min(refChars.count, cw.count) where has[i] { cMean += cw[i] }
-            cMean /= Float(n)
-            if cMean <= 0 { continue }
-            var d: Float = 0
-            for i in 0..<min(refChars.count, cw.count) where has[i] {
-                d += abs(ow[i] / oMean - cw[i] / cMean)
-            }
-            d /= Float(n)
-            if d < best {
-                second = best
-                best = d
-                bestFam = fam
-            } else if d < second {
-                second = d
-            }
-        }
-        guard let fam = bestFam else { return nil }
-        let hint = categoryHint(desc: desc, lower: lower, panose: panose)
-        if best > FontCatalog.widthThresh || (hint != nil && famCategory(fam) != hint) { return nil }
-        return (fam, String(format: "d=%.3f next %.3f", best, second))
-    }
-
     private func categoryHint(desc: PDFFontDescriptor, lower: String, panose: PDFPanoseClassification?) -> String? {
         if let p = panose, p.familyKind == 2 {
             if p.proportion == 9 { return "mono" }
@@ -447,6 +616,8 @@ public final class FontCatalog: @unchecked Sendable {
     public func importFont(from url: URL) -> Bool {
         let name = url.lastPathComponent
         let target = uniqueFile(sanitize(name))
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             if FileManager.default.fileExists(atPath: target.path) {
                 try FileManager.default.removeItem(at: target)
@@ -475,8 +646,14 @@ public final class FontCatalog: @unchecked Sendable {
             let ttc = lower.hasSuffix(".ttc")
             guard lower.hasSuffix(".ttf") || lower.hasSuffix(".otf") || ttc else { return nil }
             let base = (name as NSString).deletingPathExtension
-            return Entry(id: "custom:\(name)", displayName: prettyName(name), source: .custom, embedSubset: ttc) {
-                PDFFontCatalog.makePDFFont(baseName: base, resourceName: nil)
+            return Entry(id: "custom:\(name)", displayName: prettyName(name), source: .custom, embedSubset: ttc) { resName, _ in
+                let data = try? Data(contentsOf: url)
+                let tt = data.flatMap { TrueTypeFont(data: $0) }
+                return PDFFontCatalog.makePDFFont(
+                    baseName: tt?.postScriptName ?? base,
+                    resourceName: resName,
+                    trueType: tt
+                )
             }
         }
     }
@@ -511,6 +688,93 @@ public final class FontCatalog: @unchecked Sendable {
         return candidate
     }
 
+    /// Scans iOS system font folders to provide real file paths for system fonts.
+    private static func buildSystemFontFileMap() -> [String: URL] {
+        let dirs = [
+            "/System/Library/Fonts",
+            "/System/Library/Fonts/Supplemental",
+            "/System/Library/Fonts/Core",
+            "/System/Library/Fonts/CoreSupplemental",
+        ]
+        var index: [String: URL] = [:]
+        let fm = FileManager.default
+        for dir in dirs {
+            guard let files = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for file in files.sorted() {
+                let lower = file.lowercased()
+                guard lower.hasSuffix(".ttf") || lower.hasSuffix(".otf") || lower.hasSuffix(".ttc") else { continue }
+                let stem = (file as NSString).deletingPathExtension.lowercased()
+                let compact = stem.replacingOccurrences(of: " ", with: "")
+                if index[compact] == nil {
+                    index[compact] = URL(fileURLWithPath: dir).appendingPathComponent(file)
+                }
+            }
+        }
+
+        let preferredNames: [String: [String]] = [
+            "system:Helvetica": ["helvetica", "helvetica.ttf", "helvetica.ttc"],
+            "system:Helvetica-Bold": ["helvetica bold", "helvetica-bold", "helvetica"],
+            "system:Helvetica-Oblique": ["helvetica oblique", "helvetica-oblique", "helvetica"],
+            "system:Helvetica-BoldOblique": ["helvetica bold oblique", "helvetica-boldoblique", "helvetica"],
+            "system:TimesNewRoman": ["times new roman", "timesnewroman"],
+            "system:TimesNewRoman-Bold": ["times new roman bold", "timesnewromanbold"],
+            "system:TimesNewRoman-Italic": ["times new roman italic", "timesnewromanitalic"],
+            "system:TimesNewRoman-BoldItalic": ["times new roman bold italic", "timesnewromanbolditalic"],
+            "system:Courier": ["courier", "couriernew"],
+            "system:Courier-Bold": ["courier bold", "couriernewbold"],
+            "system:Courier-Oblique": ["courier oblique", "couriernewitalic"],
+            "system:Courier-BoldOblique": ["courier bold oblique", "couriernewbolditalic"],
+            "system:Georgia": ["georgia"],
+            "system:Arial": ["arial", "arialmt"],
+        ]
+
+        var map: [String: URL] = [:]
+        for (sid, keys) in preferredNames {
+            for key in keys {
+                let compactKey = key.replacingOccurrences(of: " ", with: "")
+                if let url = index[compactKey] {
+                    map[sid] = url
+                    break
+                }
+            }
+        }
+        return map
+    }
+
+    public static func loadBundledData(named name: String, bundle: Bundle? = nil) -> Data? {
+        let clean = name.hasSuffix(".ttf") ? String(name.dropLast(4)) : name
+        let file = clean + ".ttf"
+        if let bundle {
+            for sub in ["Fonts", "Resources/Fonts", nil] as [String?] {
+                if let url = bundle.url(forResource: clean, withExtension: "ttf", subdirectory: sub),
+                   let data = try? Data(contentsOf: url) {
+                    return data
+                }
+            }
+            if let resURL = bundle.resourceURL {
+                for rel in ["Fonts/\(file)", "Resources/Fonts/\(file)", file] {
+                    let candidate = resURL.appendingPathComponent(rel)
+                    if let data = try? Data(contentsOf: candidate) {
+                        return data
+                    }
+                }
+            }
+        }
+        if let url = FontResourceLocator.locateBundledURL(named: clean),
+           let data = try? Data(contentsOf: url) {
+            return data
+        }
+        return nil
+    }
+
+    public static func loadBundledTrueType(named name: String, bundle: Bundle? = nil) -> TrueTypeFont? {
+        let clean = name.hasSuffix(".ttf") ? String(name.dropLast(4)) : name
+        if let data = loadBundledData(named: clean, bundle: bundle) {
+            return TrueTypeFont(data: data)
+        }
+        return FontResourceLocator.loadBundledTrueType(named: clean)
+    }
+
     public static let widthRef = "iltfraeonscmwuHINOMWg"
     public static let widthThresh: Float = 0.06
     public static let widthMinShared = 8
@@ -541,8 +805,45 @@ public final class FontCatalog: @unchecked Sendable {
 }
 
 public enum PDFFontCatalog {
-    public static func makePDFFont(baseName: String, resourceName: String?) -> PDFFont {
-        let font = PDFFont(baseFontName: baseName, isTwoByte: false, resourceName: resourceName)
-        return font
+    /// Builds a `PDFFont`, loading real TrueType metrics/embeddable bytes from the bundled fonts
+    /// when `baseName` matches a bundled `.ttf` and `trueType` is not explicitly provided.
+    public static func makePDFFont(
+        baseName: String,
+        resourceName: String?,
+        trueType: TrueTypeFont? = nil
+    ) -> PDFFont {
+        let resolvedTT = trueType ?? FontCatalog.loadBundledTrueType(named: baseName)
+        return PDFFont(
+            baseFontName: baseName,
+            isTwoByte: false,
+            resourceName: resourceName,
+            trueType: resolvedTT
+        )
+    }
+
+    /// Loads a bundled `.ttf` font by logical path (e.g. `"Fonts/LiberationSans-Regular.ttf"`,
+    /// `"fonts/LiberationSans-Regular.ttf"`, or `"LiberationSans-Regular"`).
+    public static func loadBundledTrueType(named nameOrPath: String) -> TrueTypeFont? {
+        let stem = ((nameOrPath as NSString).lastPathComponent as NSString).deletingPathExtension
+        if stem.isEmpty { return nil }
+        return FontCatalog.loadBundledTrueType(named: stem)
+    }
+
+    /// Returns a copy of `font` bound to a specific PDF resource name while preserving
+    /// all TrueType data, metrics, descriptor, and CMap mappings.
+    public static func rebind(font: PDFFont, resourceName: String) -> PDFFont? {
+        if font.resourceName == resourceName { return font }
+        return PDFFont(
+            baseFontName: font.baseFontName,
+            isTwoByte: font.isTwoByte,
+            fontDescriptor: font.fontDescriptor,
+            widths: font.widths,
+            defaultWidth: font.defaultWidth,
+            resourceName: resourceName,
+            trueType: font.trueType,
+            embeddedFontData: font.embeddedFontData,
+            postScriptName: font.postScriptName,
+            unicodeMap: font.unicodeMap
+        )
     }
 }

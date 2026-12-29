@@ -6,6 +6,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import CoreText
 import PDFInspectorCore
 
 struct InspectorScreen: View {
@@ -19,6 +20,7 @@ struct InspectorScreen: View {
     @State private var exportFileURL: URL?
     @State private var fullscreen = false
     @State private var dock: Dock = .bottom
+    @State private var lastLandscape: Bool? = nil
     @State private var transparent = false
     @State private var bottomHeight: CGFloat = 290
     @State private var sideWidth: CGFloat = 330
@@ -78,17 +80,27 @@ struct InspectorScreen: View {
     }
 
     var body: some View {
-        ZStack {
-            palette.background.ignoresSafeArea()
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height
+            ZStack {
+                palette.background.ignoresSafeArea()
 
-            if state.hasDocument {
-                documentWorkspace
-            } else {
-                emptyOrLoadingView
+                if state.hasDocument {
+                    documentWorkspace
+                } else {
+                    emptyOrLoadingView
+                }
+
+                if let busy = state.busy {
+                    busyOverlay(message: busy)
+                }
             }
-
-            if let busy = state.busy {
-                busyOverlay(message: busy)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear {
+                applyLandscapeDock(isLandscape)
+            }
+            .onChange(of: isLandscape) { land in
+                applyLandscapeDock(land)
             }
         }
         .sheet(isPresented: $showSettings) {
@@ -105,6 +117,7 @@ struct InspectorScreen: View {
             if let target = viewModel.editTarget() {
                 ElementEditSheet(
                     target: target,
+                    fontCatalogTick: state.fontCatalogTick,
                     palette: palette,
                     onApply: { req in
                         Task { await viewModel.applyEdit(req) }
@@ -146,6 +159,12 @@ struct InspectorScreen: View {
                 }
             }
         }
+    }
+
+    private func applyLandscapeDock(_ isLandscape: Bool) {
+        guard lastLandscape != isLandscape else { return }
+        lastLandscape = isLandscape
+        dock = isLandscape ? .side : .bottom
     }
 
     // MARK: - Empty / Loading State
@@ -287,6 +306,11 @@ struct InspectorScreen: View {
                     onUndo: { Task { await viewModel.undo() } },
                     onRedo: { Task { await viewModel.redo() } },
                     onOpen: { showFilePicker = true },
+                    onClose: {
+                        fullscreen = false
+                        editingRunId = nil
+                        viewModel.closeDocument()
+                    },
                     onSave: { exportPDFCopy() },
                     onSettings: { showSettings = true }
                 )
@@ -332,6 +356,14 @@ struct InspectorScreen: View {
                 .padding(.bottom, 16)
             }
         }
+    }
+
+    private func inlineFont(runId: Int, pixelSize: CGFloat) -> Font {
+        _ = state.fontCatalogTick
+        if let ctFont = viewModel.inlineCoreTextFont(id: runId, size: pixelSize) {
+            return Font(ctFont)
+        }
+        return .system(size: pixelSize)
     }
 
     private func workspaceBody(page: ParsedPage, transform: PageTransform, image: UIImage) -> some View {
@@ -381,6 +413,8 @@ struct InspectorScreen: View {
                 let top = CGFloat(rect.top) * scale + offset.height
                 let width = max(120, CGFloat(rect.width) * scale)
                 let height = max(32, CGFloat(rect.height) * scale)
+                let fontScale = viewModel.inlineFontScale(id: er)
+                let scaledFontPx = max(14.0, min(48.0, height * 0.72 * CGFloat(fontScale)))
 
                 Color.black.opacity(0.01)
                     .ignoresSafeArea()
@@ -390,7 +424,7 @@ struct InspectorScreen: View {
 
                 HStack {
                     TextField("Text", text: $inlineDraftText)
-                        .font(.system(size: max(14, min(28, height * 0.72))))
+                        .font(inlineFont(runId: er, pixelSize: scaledFontPx))
                         .foregroundColor(run.colorArgb.map(Color.init(argb:)) ?? .black)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit {

@@ -226,61 +226,6 @@ public enum PDFRenderingEngine {
         return map
     }
 
-    /// Generates a standards-compliant PDF appearance stream from the edited `ParsedPage`
-    /// so CoreGraphics/PDFKit rendering reflects edits, deletions, and recolors.
-    public static func renderOverlayContentStream(page: ParsedPage, originX: Float, originY: Float) -> Data? {
-        var ops: [String] = []
-        renderNodeList(page.root.children, into: &ops, originX: originX, originY: originY)
-        return ops.joined(separator: "\n").data(using: .utf8)
-    }
-
-    private static func renderNodeList(_ nodes: [DrawNode], into ops: inout [String], originX: Float, originY: Float) {
-        for node in nodes {
-            switch node.kind {
-            case .group:
-                renderNodeList(node.children, into: &ops, originX: originX, originY: originY)
-            case .text:
-                if !node.children.isEmpty {
-                    renderNodeList(node.children, into: &ops, originX: originX, originY: originY)
-                } else if let bounds = node.bounds, let text = node.text {
-                    let color = node.colorArgb ?? 0xFF000000
-                    let r = Float((color >> 16) & 0xFF) / 255.0
-                    let g = Float((color >> 8) & 0xFF) / 255.0
-                    let b = Float(color & 0xFF) / 255.0
-                    let size = max(6, node.fontSize > 0 ? node.fontSize : bounds.height * 1.2)
-                    ops.append(String(format: "%.3f %.3f %.3f rg", r, g, b))
-                    ops.append("BT")
-                    ops.append("/F1 \(PDFObject.formatNumber(size)) Tf")
-                    ops.append("\(PDFObject.formatNumber(bounds.minX - originX)) \(PDFObject.formatNumber(bounds.minY - originY)) Td")
-                    ops.append("\(PDFObject.serializeLiteralString(Array(text.utf8))) Tj")
-                    ops.append("ET")
-                }
-            case .path:
-                if let b = node.bounds {
-                    let x0 = b.minX - originX
-                    let y0 = b.minY - originY
-                    if let c = node.colorArgb {
-                        let r = Float((c >> 16) & 0xFF) / 255.0
-                        let g = Float((c >> 8) & 0xFF) / 255.0
-                        let bl = Float(c & 0xFF) / 255.0
-                        ops.append(String(format: "%.3f %.3f %.3f rg", r, g, bl))
-                        ops.append(String(format: "%.3f %.3f %.3f RG", r, g, bl))
-                    }
-                    ops.append(String(format: "%.3f %.3f %.3f %.3f re", x0, y0, b.width, b.height))
-                    if node.label.contains("stroke") {
-                        ops.append("S")
-                    } else if node.label.contains("fill+stroke") {
-                        ops.append("B")
-                    } else {
-                        ops.append("f")
-                    }
-                }
-            case .image:
-                break
-            }
-        }
-    }
-
     /// Parses a saved PDF using Apple's PDFKit to confirm structural readability and page count.
     public static func inspectWithPDFKit(_ data: Data) -> (pageCount: Int, firstPageText: String)? {
         guard let doc = PDFDocument(data: data), doc.pageCount > 0 else { return nil }

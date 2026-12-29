@@ -60,8 +60,196 @@ public enum EditResult: Equatable, Sendable {
     case textEncodeFailed(chars: String?)
 }
 
+/// Utilities for parsing and writing PDF `/ToUnicode` CMaps.
+public enum CMapCodec {
+    /// Parses a `/ToUnicode` CMap byte stream (`beginbfchar` and `beginbfrange`) into a code -> Unicode string table.
+    public static func parse(_ bytes: [UInt8]) -> [UInt16: String] {
+        var map: [UInt16: String] = [:]
+        let scanner = PDFScanner(bytes: bytes)
+        var mode = ""
+        var pending: [PDFObject] = []
+
+        while !scanner.isAtEnd {
+            guard let obj = scanner.readObject(allowStream: false, parser: nil, contentStreamMode: true) else {
+                break
+            }
+            if let op = obj.opName {
+                switch op {
+                case "beginbfchar":
+                    mode = "bfchar"
+                    pending.removeAll(keepingCapacity: true)
+                case "endbfchar":
+                    mode = ""
+                    var i = 0
+                    while i + 1 < pending.count {
+                        if case .string(let srcBytes) = pending[i],
+                           case .string(let dstBytes) = pending[i + 1],
+                           let code = parseSourceCode(srcBytes),
+                           let text = decodeUnicodeBytes(dstBytes) {
+                            map[code] = text
+                        }
+                        i += 2
+                    }
+                    pending.removeAll(keepingCapacity: true)
+                case "beginbfrange":
+                    mode = "bfrange"
+                    pending.removeAll(keepingCapacity: true)
+                case "endbfrange":
+                    mode = ""
+                    do {
+                        var i = 0
+                        while i + 2 < pending.count {
+                            if case .string(let loBytes) = pending[i],
+                               case .string(let hiBytes) = pending[i + 1],
+                               let lo = parseSourceCode(loBytes),
+                               let hi = parseSourceCode(hiBytes),
+                               hi >= lo {
+                                let count = min(Int(hi - lo) + 1, 65535)
+                                switch pending[i + 2] {
+                                case .string(let dstBytes):
+                                    if let baseVal = parseUnicodeValue(dstBytes) {
+                                        let byteWidth = max(2, dstBytes.count)
+                                        for offset in 0..<count {
+                                            let code = UInt16(Int(lo) + offset)
+                                            let val = baseVal + UInt32(offset)
+                                            if let s = unicodeString(fromValue: val, byteWidth: byteWidth) {
+                                                map[code] = s
+                                            }
+                                        }
+                                    }
+                                case .array(let dsts):
+                                    for offset in 0..<min(count, dsts.count) {
+                                        if case .string(let dstBytes) = dsts[offset],
+                                           let s = decodeUnicodeBytes(dstBytes) {
+                                            let code = UInt16(Int(lo) + offset)
+                                            map[code] = s
+                                        }
+                                    }
+                                default:
+                                    break
+                                }
+                            }
+                            i += 3
+                        }
+                    }
+                    pending.removeAll(keepingCapacity: true)
+                default:
+                    if mode.isEmpty {
+                        pending.removeAll(keepingCapacity: true)
+                    }
+                }
+            } else if !mode.isEmpty {
+                if pending.count > 8192 {
+                    pending.removeFirst(4096)
+                }
+                pending.append(obj)
+            }
+        }
+        return map
+    }
+
+    /// Generates a standards-compliant `/ToUnicode` CMap stream mapping Identity-H GIDs to Unicode code points.
+    public static func buildToUnicodeCMap(glyphToUnicode: [(glyphID: UInt16, unicode: UInt32)]) -> [UInt8] {
+        var lines: [String] = [
+            "/CIDInit /ProcSet findresource begin",
+            "12 dict begin",
+            "begincmap",
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+            "/CMapName /Adobe-Identity-UCS def",
+            "/CMapType 2 def",
+            "1 begincodespacerange",
+            "<0000> <FFFF>",
+            "endcodespacerange",
+        ]
+        let sorted = glyphToUnicode.sorted { $0.glyphID < $1.glyphID }
+        var index = 0
+        while index < sorted.count {
+            let end = min(index + 100, sorted.count)
+            let chunk = sorted[index..<end]
+            lines.append("\(chunk.count) beginbfchar")
+            for pair in chunk {
+                let dst = formatUnicodeHex(pair.unicode)
+                lines.append(String(format: "<%04X>", pair.glyphID) + " <" + dst + ">")
+            }
+            lines.append("endbfchar")
+            index = end
+        }
+        lines.append("endcmap")
+        lines.append("CMapName currentdict /CMap defineresource pop")
+        lines.append("end")
+        lines.append("end")
+        return Array(lines.joined(separator: "\n").utf8)
+    }
+
+    private static func parseSourceCode(_ bytes: [UInt8]) -> UInt16? {
+        guard !bytes.isEmpty else { return nil }
+        if bytes.count == 1 {
+            return UInt16(bytes[0])
+        }
+        return (UInt16(bytes[0]) << 8) | UInt16(bytes[bytes.count - 1])
+    }
+
+    private static func parseUnicodeValue(_ bytes: [UInt8]) -> UInt32? {
+        guard !bytes.isEmpty, bytes.count <= 4 else { return nil }
+        var val: UInt32 = 0
+        for b in bytes {
+            val = (val << 8) | UInt32(b)
+        }
+        return val
+    }
+
+    private static func decodeUnicodeBytes(_ bytes: [UInt8]) -> String? {
+        guard !bytes.isEmpty else { return nil }
+        if bytes.count == 1 {
+            if let scalar = Unicode.Scalar(UInt32(bytes[0])) {
+                return String(Character(scalar))
+            }
+        }
+        if bytes.count % 2 == 0 {
+            if let s = String(bytes: bytes, encoding: .utf16BigEndian), !s.isEmpty {
+                return s
+            }
+        }
+        if let s = String(bytes: bytes, encoding: .utf8), !s.isEmpty {
+            return s
+        }
+        return nil
+    }
+
+    private static func unicodeString(fromValue value: UInt32, byteWidth: Int) -> String? {
+        if value <= 0xFFFF, let scalar = Unicode.Scalar(value) {
+            return String(Character(scalar))
+        }
+        if let scalar = Unicode.Scalar(value) {
+            return String(Character(scalar))
+        }
+        // Surrogate pair encoded directly as 32-bit UTF-16BE
+        if byteWidth >= 4 {
+            let bytes: [UInt8] = [
+                UInt8((value >> 24) & 0xFF),
+                UInt8((value >> 16) & 0xFF),
+                UInt8((value >> 8) & 0xFF),
+                UInt8(value & 0xFF),
+            ]
+            return String(bytes: bytes, encoding: .utf16BigEndian)
+        }
+        return nil
+    }
+
+    private static func formatUnicodeHex(_ scalar: UInt32) -> String {
+        if scalar <= 0xFFFF {
+            return String(format: "%04X", scalar)
+        }
+        let v = scalar - 0x10000
+        let hi = 0xD800 | ((v >> 10) & 0x3FF)
+        let lo = 0xDC00 | (v & 0x3FF)
+        return String(format: "%04X%04X", hi, lo)
+    }
+}
+
 /// In-memory editable PDF document maintaining original page streams, incremental
-/// write-back state, and object-level updates without external libraries.
+/// write-back state, embedded TrueType font resources, and object-level updates
+/// without external libraries.
 public final class PDFDocumentSession {
     public let originalBytes: Data
     public let parser: PDFParser
@@ -70,6 +258,7 @@ public final class PDFDocumentSession {
     public private(set) var updatedResourceFonts: [Int: [String: PDFFont]] = [:]
     public private(set) var nextObjectNumber: Int
     public private(set) var revision: Int = 0
+    private var allocatedSubstituteFonts: [String: PDFFont] = [:]
 
     public init(data: Data) throws {
         self.originalBytes = data
@@ -78,6 +267,12 @@ public final class PDFDocumentSession {
         var maxNum = 5
         if let root = parser.rootReference {
             maxNum = max(maxNum, root.number)
+        }
+        if let infoRef = parser.trailerDictionary["Info"]?.referenceValue {
+            maxNum = max(maxNum, infoRef.number)
+        }
+        for num in parser.allObjectNumbers() {
+            maxNum = max(maxNum, num)
         }
         for ref in pageReferences {
             maxNum = max(maxNum, ref.number)
@@ -89,7 +284,7 @@ public final class PDFDocumentSession {
         }
         // Also scan all object numbers from trailer Size.
         if let size = parser.trailerDictionary["Size"]?.intValue {
-            maxNum = max(maxNum, size)
+            maxNum = max(maxNum, size - 1)
         }
         self.nextObjectNumber = maxNum + 1
     }
@@ -138,44 +333,67 @@ public final class PDFDocumentSession {
         updatedResourceFonts[pageNum] = fonts
     }
 
-    /// Appends a rendered PDF appearance overlay on top of the page content stream without
-    /// discarding original content, ensuring CoreGraphics/PDFKit render matches edited state.
-    public func replacePageContent(pageIndex: Int, with content: Data) {
-        setPageContent(pageIndex: pageIndex, content: Array(content))
+    /// Allocates a unique font resource name (e.g. `FSub1`, `FSub2`, ...) for the page,
+    /// avoiding collisions with existing `/Resources /Font` keys and previously allocated names.
+    public func allocateFontResourceName(pageIndex: Int, proposed: String? = nil) -> String {
+        guard pageIndex >= 0 && pageIndex < pageReferences.count else {
+            return proposed ?? "FSub1"
+        }
+        let pageNum = pageReferences[pageIndex].number
+        var used = Set<String>()
+        if let pageDict = parser.resolveDictionary(.reference(pageReferences[pageIndex])),
+           let resDict = parser.resolveDictionary(pageDict["Resources"] ?? .null),
+           let fontDict = parser.resolveDictionary(resDict["Font"] ?? .null) {
+            used.formUnion(fontDict.keys)
+        }
+        if let existing = updatedResourceFonts[pageNum] {
+            used.formUnion(existing.keys)
+        }
+        if let p = proposed, !p.isEmpty, !used.contains(p) {
+            return p
+        }
+        var idx = 1
+        while used.contains("FSub\(idx)") || allocatedSubstituteFonts["\(pageNum):FSub\(idx)"] != nil {
+            idx += 1
+        }
+        return "FSub\(idx)"
     }
 
-    /// Writes an updated PDF document preserving non-edited objects and replacing edited
-    /// page content streams (using FlateDecode) with a valid xref table and trailer.
+    /// Writes an updated PDF document preserving non-edited objects (including PDF 1.5+ `/ObjStm`
+    /// compressed objects) and replacing edited page content streams with a valid xref table and trailer.
     public func saveIncremental() -> Data {
         return serialize(recompress: false)
     }
 
-    /// Writes a complete fresh PDF structure with FlateDecode-compressed page content streams.
+    /// Writes a complete fresh PDF structure with FlateDecode-compressed streams and embedded TrueType fonts.
     public func saveFull() -> Data {
         return serialize(recompress: true)
     }
 
     private func serialize(recompress: Bool) -> Data {
-        // Parse original objects by number from parser's xref table or linear scan.
+        // Parse original objects by number from parser's xref table, linear scan,
+        // or PDF 1.5+ `/ObjStm` compressed object streams.
+        let objStmContainers = Set(parser.compressedObjects.values.map(\.container))
         var objectBodies: [Int: Data] = [:]
         let allObjectNums = parser.allObjectNumbers()
         for num in allObjectNums {
-            if let offset = parser.objectOffset(for: num), let rawObj = parser.object(at: offset) {
-                if case .stream(let dict, let payload) = rawObj {
-                    if recompress && dict["Filter"] == nil, let encoded = try? Flate.encode(payload) {
-                        var d = dict
-                        d["Filter"] = .name("FlateDecode")
-                        objectBodies[num] = PDFObject.stream(dictionary: d, data: encoded).serialize()
-                    } else {
-                        objectBodies[num] = PDFObject.stream(dictionary: dict, data: payload).serialize()
-                    }
+            if objStmContainers.contains(num) { continue }
+            guard let rawObj = parser.resolveObject(number: num) else { continue }
+            if case .stream(let dict, let payload) = rawObj {
+                if recompress && dict["Filter"] == nil, let encoded = try? Flate.encode(payload) {
+                    var d = dict
+                    d["Filter"] = .name("FlateDecode")
+                    objectBodies[num] = PDFObject.stream(dictionary: d, data: encoded).serialize()
                 } else {
-                    objectBodies[num] = rawObj.serialize()
+                    objectBodies[num] = PDFObject.stream(dictionary: dict, data: payload).serialize()
                 }
+            } else {
+                objectBodies[num] = rawObj.serialize()
             }
         }
 
-        // Replace edited page contents and update /Contents references.
+        // Replace edited page contents, update /Resources font dictionaries,
+        // and embed TrueType font programs for any substituted/imported fonts.
         var overrides: [Int: Data] = [:]
         for (idx, ref) in pageReferences.enumerated() {
             guard let content = pageContents[ref.number] else { continue }
@@ -183,6 +401,8 @@ public final class PDFDocumentSession {
             let existingContents = pageDict["Contents"]
             let contentObjNum: Int
             if case .reference(let contentRef) = existingContents, objectBodies[contentRef.number] != nil {
+                contentObjNum = contentRef.number
+            } else if case .reference(let contentRef) = existingContents, parser.xrefOffsets[contentRef.number] != nil {
                 contentObjNum = contentRef.number
             } else {
                 contentObjNum = nextObjectNumber
@@ -193,8 +413,13 @@ public final class PDFDocumentSession {
             let encoded: [UInt8]
             let filterNeeded: Bool
             if recompress {
-                encoded = (try? Flate.encode(content)) ?? content
-                filterNeeded = (try? Flate.encode(content)) != nil
+                if let compressed = try? Flate.encode(content) {
+                    encoded = compressed
+                    filterNeeded = true
+                } else {
+                    encoded = content
+                    filterNeeded = false
+                }
             } else {
                 encoded = content
                 filterNeeded = false
@@ -207,18 +432,18 @@ public final class PDFDocumentSession {
             overrides[contentObjNum] = PDFObject.stream(dictionary: streamDict, data: encoded).serialize()
 
             if let sr = updatedResourceFonts[ref.number], !sr.isEmpty {
-                // Ensure resources reference any newly added fonts.
                 var resDict = parser.resolveDictionary(pageDict["Resources"] ?? .null) ?? PDFDictionary()
                 var fontDict = parser.resolveDictionary(resDict["Font"] ?? .null) ?? PDFDictionary()
-                for (fname, _) in sr where fontDict[fname] == nil {
+                for (fname, font) in sr {
                     let fontObjNum = nextObjectNumber
                     nextObjectNumber += 1
                     fontDict[fname] = .reference(PDFReference(number: fontObjNum, generation: 0))
-                    var fDict = PDFDictionary()
-                    fDict["Type"] = .name("Font")
-                    fDict["Subtype"] = .name("Type1")
-                    fDict["BaseFont"] = .name(sr[fname]?.baseFontName ?? "Helvetica")
-                    overrides[fontObjNum] = PDFObject.dictionary(fDict).serialize()
+                    embedFontObjects(
+                        font: font,
+                        fontObjNum: fontObjNum,
+                        recompress: recompress,
+                        into: &overrides
+                    )
                 }
                 resDict["Font"] = .dictionary(fontDict)
                 pageDict["Resources"] = .dictionary(resDict)
@@ -243,7 +468,9 @@ public final class PDFDocumentSession {
             objectBodies[3] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 4 0 R >>".data(using: .utf8)!
         }
 
-        let maxId = max(objectBodies.keys.max() ?? 5, 5)
+        let rootNum = parser.rootReference?.number ?? 1
+        let pageMax = pageReferences.map(\.number).max() ?? 0
+        let maxId = max(objectBodies.keys.max() ?? 5, max(5, max(rootNum, pageMax)))
         var out = Data("%PDF-1.4\n%\u{00E2}\u{00E3}\u{00CF}\u{00D3}\n".utf8)
         var offsets = [Int](repeating: 0, count: maxId + 1)
 
@@ -265,10 +492,149 @@ public final class PDFDocumentSession {
                 out.append(contentsOf: "0000000000 65535 f \n".utf8)
             }
         }
-        let rootNum = parser.rootReference?.number ?? 1
-        out.append(contentsOf: "trailer\n<< /Size \(maxId + 1) /Root \(rootNum) 0 R >>\n".utf8)
+        var trailerParts = "/Size \(maxId + 1) /Root \(rootNum) 0 R"
+        if let infoRef = parser.trailerDictionary["Info"]?.referenceValue {
+            trailerParts += " /Info \(infoRef.number) \(infoRef.generation) R"
+        }
+        out.append(contentsOf: "trailer\n<< \(trailerParts) >>\n".utf8)
         out.append(contentsOf: "startxref\n\(xrefOffset)\n%%EOF\n".utf8)
         return out
+    }
+
+    /// Embeds a `PDFFont` into the output PDF object table. Fonts carrying TrueType data are
+    /// written as full Type0 / CIDFontType2 fonts with `/FontFile2`, `/W`, and `/ToUnicode` CMap
+    /// so PDFKit/CoreGraphics render the actual chosen font including Unicode glyphs.
+    private func embedFontObjects(
+        font: PDFFont,
+        fontObjNum: Int,
+        recompress: Bool,
+        into overrides: inout [Int: Data]
+    ) {
+        guard let fontData = font.embeddedFontData, fontData.count > 12 else {
+            var fDict = PDFDictionary()
+            fDict["Type"] = .name("Font")
+            fDict["Subtype"] = .name("Type1")
+            fDict["BaseFont"] = .name(font.baseFontName)
+            overrides[fontObjNum] = PDFObject.dictionary(fDict).serialize()
+            return
+        }
+
+        let tt = font.trueType ?? TrueTypeFont(data: fontData)
+        let psName = font.postScriptName.flatMap { $0.isEmpty ? nil : $0 } ?? font.baseFontName
+        let baseName = psName.replacingOccurrences(of: " ", with: "-")
+        let desc = font.fontDescriptor
+
+        // 1) /FontFile2 stream (compressed TrueType program)
+        let fontFileNum = nextObjectNumber
+        nextObjectNumber += 1
+        let filePayload: [UInt8]
+        var fontFileDict = PDFDictionary()
+        if recompress, let compressed = try? Flate.encode(Array(fontData)) {
+            filePayload = compressed
+            fontFileDict["Filter"] = .name("FlateDecode")
+        } else {
+            filePayload = Array(fontData)
+        }
+        fontFileDict["Length"] = .integer(filePayload.count)
+        fontFileDict["Length1"] = .integer(fontData.count)
+        overrides[fontFileNum] = PDFObject.stream(dictionary: fontFileDict, data: filePayload).serialize()
+
+        // 2) FontDescriptor
+        let descriptorNum = nextObjectNumber
+        nextObjectNumber += 1
+        var fd = PDFDictionary()
+        fd["Type"] = .name("FontDescriptor")
+        fd["FontName"] = .name(baseName)
+        fd["Flags"] = .integer(desc.pdfFlags)
+        if let tt {
+            let b = tt.fontBBox
+            fd["FontBBox"] = .array([
+                .integer(Int(b.minX.rounded())),
+                .integer(Int(b.minY.rounded())),
+                .integer(Int(b.maxX.rounded())),
+                .integer(Int(b.maxY.rounded())),
+            ])
+            let scale = 1000.0 / Float(max(1, tt.unitsPerEm))
+            fd["Ascent"] = .integer(Int((Float(tt.ascender) * scale).rounded()))
+            fd["Descent"] = .integer(Int((Float(tt.descender) * scale).rounded()))
+            fd["CapHeight"] = .integer(Int((Float(tt.capHeight) * scale).rounded()))
+        } else {
+            fd["FontBBox"] = .array([.integer(-200), .integer(-250), .integer(1100), .integer(950)])
+            fd["Ascent"] = .integer(800)
+            fd["Descent"] = .integer(-200)
+            fd["CapHeight"] = .integer(700)
+        }
+        fd["ItalicAngle"] = .real(desc.italicAngle)
+        fd["StemV"] = .integer(desc.isForceBold ? 140 : 80)
+        if let panose = desc.panose {
+            fd["Panose"] = .string(panose.pdfPanoseBytes)
+        }
+        fd["FontFile2"] = .reference(PDFReference(number: fontFileNum, generation: 0))
+        overrides[descriptorNum] = PDFObject.dictionary(fd).serialize()
+
+        // 3) CIDFontType2 with /W widths and Identity CIDToGIDMap
+        let cidFontNum = nextObjectNumber
+        nextObjectNumber += 1
+        var cid = PDFDictionary()
+        cid["Type"] = .name("Font")
+        cid["Subtype"] = .name("CIDFontType2")
+        cid["BaseFont"] = .name(baseName)
+        cid["CIDSystemInfo"] = .dictionary(PDFDictionary([
+            ("Registry", .string(Array("Adobe".utf8))),
+            ("Ordering", .string(Array("Identity".utf8))),
+            ("Supplement", .integer(0)),
+        ]))
+        cid["FontDescriptor"] = .reference(PDFReference(number: descriptorNum, generation: 0))
+        cid["CIDToGIDMap"] = .name("Identity")
+
+        if let tt {
+            let glyphs = tt.allGlyphWidths1000()
+            let defaultW = Int((glyphs.first(where: { $0 > 0 }) ?? 1000).rounded())
+            cid["DW"] = .integer(defaultW)
+            var wEntries: [PDFObject] = []
+            wEntries.reserveCapacity(glyphs.count * 2)
+            let limit = min(glyphs.count, 8192)
+            for gid in 0..<limit {
+                wEntries.append(.integer(gid))
+                wEntries.append(.array([.integer(Int(glyphs[gid].rounded()))]))
+            }
+            cid["W"] = .array(wEntries)
+        } else {
+            cid["DW"] = .integer(1000)
+        }
+        overrides[cidFontNum] = PDFObject.dictionary(cid).serialize()
+
+        // 4) Type0 top-level font with Identity-H + ToUnicode CMap
+        let toUnicodeNum = nextObjectNumber
+        nextObjectNumber += 1
+        var tuDict = PDFDictionary()
+        if let tt {
+            let g2u = tt.glyphToUnicodeMap()
+            let pairs = g2u.map { (glyphID: $0.key, unicode: $0.value) }.sorted { $0.glyphID < $1.glyphID }
+            let cmapBytes = CMapCodec.buildToUnicodeCMap(glyphToUnicode: pairs)
+            let payload: [UInt8]
+            if recompress, let comp = try? Flate.encode(cmapBytes) {
+                payload = comp
+                tuDict["Filter"] = .name("FlateDecode")
+            } else {
+                payload = cmapBytes
+            }
+            tuDict["Length"] = .integer(payload.count)
+            overrides[toUnicodeNum] = PDFObject.stream(dictionary: tuDict, data: payload).serialize()
+        } else {
+            let fallbackBytes = Array("beginbfchar\n0000 <0020>\nendbfchar\n".utf8)
+            tuDict["Length"] = .integer(fallbackBytes.count)
+            overrides[toUnicodeNum] = PDFObject.stream(dictionary: tuDict, data: fallbackBytes).serialize()
+        }
+
+        var t0 = PDFDictionary()
+        t0["Type"] = .name("Font")
+        t0["Subtype"] = .name("Type0")
+        t0["BaseFont"] = .name(baseName)
+        t0["Encoding"] = .name("Identity-H")
+        t0["DescendantFonts"] = .array([.reference(PDFReference(number: cidFontNum, generation: 0))])
+        t0["ToUnicode"] = .reference(PDFReference(number: toUnicodeNum, generation: 0))
+        overrides[fontObjNum] = PDFObject.dictionary(t0).serialize()
     }
 }
 
@@ -361,10 +727,17 @@ public enum ElementEditor {
         substituteFont: PDFFont? = nil,
         subScale: Float = 1.0
     ) -> EditResult {
-        let result = rebuild(tokens: tokens, node: node, request: request, substituteFont: substituteFont, subScale: subScale)
+        var chosenFont = substituteFont
+        if let sub = substituteFont {
+            let resName = document.allocateFontResourceName(pageIndex: pageIndex, proposed: sub.resourceName)
+            if let rebound = PDFFontCatalog.rebind(font: sub, resourceName: resName) {
+                chosenFont = rebound
+            }
+        }
+        let result = rebuild(tokens: tokens, node: node, request: request, substituteFont: chosenFont, subScale: subScale)
         if case .applied(let updatedTokens) = result {
-            if let sub = substituteFont {
-                document.registerFont(pageIndex: pageIndex, resourceName: ensureFontResource(font: sub), font: sub)
+            if let font = chosenFont {
+                document.registerFont(pageIndex: pageIndex, resourceName: ensureFontResource(font: font), font: font)
             }
             writeStream(document: document, pageIndex: pageIndex, tokens: updatedTokens)
         }
@@ -489,9 +862,15 @@ public enum ElementEditor {
                     out.append(tokens[i])
                 }
             }
-            out.append(.string(bytes))
-            let opName = tokens[node.endIndex].opName
-            out.append(opName == "TJ" ? .op("Tj") : tokens[node.endIndex])
+            if font.isEmbeddableTrueType {
+                out.append(.string(bytes))
+                // Reset horizontal scaling when switching from a different encoding space
+                out.append(.op("Tj"))
+            } else {
+                out.append(.string(bytes))
+                let opName = tokens[node.endIndex].opName
+                out.append(opName == "TJ" ? .op("Tj") : tokens[node.endIndex])
+            }
             if let nn = newName, let origName = node.fontResourceName, !origName.isEmpty {
                 out.append(.name(origName))
                 out.append(.real(node.fontSize))
@@ -511,7 +890,7 @@ public enum ElementEditor {
         if let existing = font.resourceName, !existing.isEmpty {
             return existing
         }
-        return "FSub"
+        return "FSub1"
     }
 
     private static func unsupportedChars(font: PDFFont, text: String) -> String {
@@ -539,7 +918,7 @@ public enum ElementEditor {
 
 extension PDFParser {
     public func allObjectNumbers() -> [Int] {
-        xrefOffsets.keys.sorted()
+        Array(Set(xrefOffsets.keys).union(compressedObjects.keys)).sorted()
     }
 
     public func objectOffset(for number: Int) -> Int? {

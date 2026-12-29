@@ -6,10 +6,14 @@
 import Foundation
 
 /// Pure-Swift PDF file parser, object graph loader, content stream tokenizer,
+/// PDF 1.5+ cross-reference stream & `/ObjStm` compressed object resolver,
 /// incremental updater, and full writer (zero external dependencies).
 public final class PDFParser {
     private let bytes: [UInt8]
     public private(set) var xrefOffsets: [Int: Int] = [:]
+    public private(set) var compressedObjects: [Int: (container: Int, index: Int)] = [:]
+    private var objStmCache: [Int: [PDFObject]] = [:]
+    private var objStmHeaderOrder: [Int: [Int]] = [:]
     private let trailer: PDFDictionary
 
     public init(data: Data) throws {
@@ -17,10 +21,11 @@ public final class PDFParser {
         guard let tail = PDFParser.findStartXRef(in: bytes) else {
             throw PDFParseError.missingCrossRef
         }
-        let (offsets, trailerDict) = PDFParser.loadCrossRefAndTrailer(in: bytes, startXRef: tail)
+        let (offsets, compressed, trailerDict) = PDFParser.loadCrossRefAndTrailer(in: bytes, startXRef: tail)
         self.xrefOffsets = offsets
+        self.compressedObjects = compressed
         self.trailer = trailerDict
-        if self.xrefOffsets.isEmpty {
+        if self.xrefOffsets.isEmpty && self.compressedObjects.isEmpty {
             self.xrefOffsets = PDFParser.scanLinearObjectOffsets(in: bytes)
         }
     }
@@ -41,10 +46,76 @@ public final class PDFParser {
         return cursor.readObject(allowStream: true, parser: self)
     }
 
+    /// Resolves an object by object number, supporting both uncompressed xref offsets
+    /// and PDF 1.5+ compressed objects stored inside `/ObjStm` streams.
+    public func resolveObject(number: Int) -> PDFObject? {
+        if let offset = xrefOffsets[number] {
+            return object(at: offset)
+        }
+        if let comp = compressedObjects[number] {
+            return resolveCompressedObject(container: comp.container, index: comp.index, expectedNum: number)
+        }
+        return nil
+    }
+
+    private func resolveCompressedObject(container: Int, index: Int, expectedNum: Int) -> PDFObject? {
+        if let cached = objStmCache[container] {
+            if let direct = cached[expectedNum] { return direct }
+            if let order = objStmHeaderOrder[container], index >= 0, index < order.count {
+                return cached[order[index]]
+            }
+            return nil
+        }
+
+        guard let containerOffset = xrefOffsets[container],
+              let containerObj = object(at: containerOffset),
+              case .stream(let dict, let raw) = containerObj else {
+            return nil
+        }
+        let decoded = decodeStreamData(dict, rawData: raw)
+        guard let count = dict["N"]?.intValue,
+              let first = dict["First"]?.intValue,
+              count > 0, first >= 0, first <= decoded.count else {
+            return nil
+        }
+
+        let headerScanner = PDFScanner(bytes: decoded, index: 0)
+        var pairs: [(num: Int, relOffset: Int)] = []
+        pairs.reserveCapacity(count)
+        for _ in 0..<count {
+            guard let num = headerScanner.readInteger(),
+                  let rel = headerScanner.readInteger() else { break }
+            pairs.append((num, rel))
+        }
+
+        var parsedMap: [Int: PDFObject] = [:]
+        var order: [Int] = []
+        order.reserveCapacity(pairs.count)
+        for pair in pairs {
+            let pos = first + pair.relOffset
+            guard pos >= 0 && pos < decoded.count else { continue }
+            let objScanner = PDFScanner(bytes: decoded, index: pos)
+            if let parsed = objScanner.readObject(allowStream: false, parser: self, contentStreamMode: false) {
+                parsedMap[pair.num] = parsed
+                order.append(pair.num)
+            }
+        }
+        objStmCache[container] = parsedMap
+        objStmHeaderOrder[container] = order
+
+        if let target = parsedMap[expectedNum] {
+            return target
+        }
+        if index >= 0 && index < order.count {
+            return parsedMap[order[index]]
+        }
+        return nil
+    }
+
     public func resolve(_ obj: PDFObject, depth: Int = 0) -> PDFObject {
         guard depth < 32 else { return .null }
         if case .reference(let ref) = obj {
-            guard let offset = xrefOffsets[ref.number], let target = object(at: offset) else {
+            guard let target = resolveObject(number: ref.number) else {
                 return .null
             }
             return resolve(target, depth: depth + 1)
@@ -89,25 +160,37 @@ public final class PDFParser {
 
         for (idx, filter) in filters.enumerated() {
             let params = idx < decodeParams.count ? decodeParams[idx] : PDFDictionary()
-            switch filter {
-            case "FlateDecode", "Fl":
-                if let inflated = try? Flate.decode(current) {
-                    current = inflated
-                }
-            case "ASCIIHexDecode", "AHx":
-                current = Flate.decodeASCIIHex(current)
-            case "ASCII85Decode", "A85":
-                current = Flate.decodeASCII85(current)
-            default:
-                break
+            current = PDFParser.applyFilter(filter, to: current, params: params)
+        }
+        return current
+    }
+
+    private static func applyFilter(_ filter: String, to input: [UInt8], params: PDFDictionary) -> [UInt8] {
+        var current = input
+        switch filter {
+        case "FlateDecode", "Fl":
+            if let inflated = try? Flate.decode(current) {
+                current = inflated
             }
-            let predictor = params["Predictor"]?.intValue ?? 1
-            if predictor > 1 {
-                let columns = params["Columns"]?.intValue ?? 1
-                let colors = params["Colors"]?.intValue ?? 1
-                let bpc = params["BitsPerComponent"]?.intValue ?? 8
-                current = Flate.undoPredictor(current, predictor: predictor, columns: columns, colors: colors, bitsPerComponent: bpc)
-            }
+        case "ASCIIHexDecode", "AHx":
+            current = Flate.decodeASCIIHex(current)
+        case "ASCII85Decode", "A85":
+            current = Flate.decodeASCII85(current)
+        default:
+            break
+        }
+        let predictor = params["Predictor"]?.intValue ?? 1
+        if predictor > 1 {
+            let columns = params["Columns"]?.intValue ?? 1
+            let colors = params["Colors"]?.intValue ?? 1
+            let bpc = params["BitsPerComponent"]?.intValue ?? 8
+            current = Flate.undoPredictor(
+                current,
+                predictor: predictor,
+                columns: columns,
+                colors: colors,
+                bitsPerComponent: bpc
+            )
         }
         return current
     }
@@ -166,12 +249,92 @@ public final class PDFParser {
     private static func loadCrossRefAndTrailer(
         in bytes: [UInt8],
         startXRef: Int
-    ) -> ([Int: Int], PDFDictionary) {
+    ) -> ([Int: Int], [Int: (container: Int, index: Int)], PDFDictionary) {
         var offsets: [Int: Int] = [:]
-        var trailer: PDFDictionary = PDFDictionary()
+        var compressed: [Int: (container: Int, index: Int)] = [:]
+        var trailer = PDFDictionary()
+        var visited = Set<Int>()
+        var hybridVisited = Set<Int>()
 
-        if startXRef >= 0 && startXRef < bytes.count {
-            let cursor = PDFScanner(bytes: bytes, index: startXRef)
+        func parseXRefStream(at offset: Int, allowOverride: Bool) -> PDFDictionary? {
+            guard offset >= 0 && offset < bytes.count else { return nil }
+            let cursor = PDFScanner(bytes: bytes, index: offset)
+            guard cursor.readInteger() != nil,
+                  cursor.readInteger() != nil,
+                  cursor.readKeyword() == "obj" else {
+                return nil
+            }
+            guard let streamObj = cursor.readObject(allowStream: true, parser: nil),
+                  case .stream(let dict, let rawData) = streamObj else {
+                return nil
+            }
+
+            var decoded = rawData
+            var filters: [String] = []
+            if case .name(let f) = dict["Filter"] ?? .null {
+                filters = [f]
+            } else if case .array(let arr) = dict["Filter"] ?? .null {
+                filters = arr.compactMap(\.nameValue)
+            }
+            var paramsDict = PDFDictionary()
+            if case .dictionary(let d) = dict["DecodeParms"] ?? .null {
+                paramsDict = d
+            }
+            for filter in filters {
+                decoded = applyFilter(filter, to: decoded, params: paramsDict)
+            }
+
+            let wObj = dict["W"]?.arrayValue ?? []
+            let w = wObj.map { $0.intValue ?? 0 }
+            let size = dict["Size"]?.intValue ?? 0
+            let indexArr: [Int]
+            if let idx = dict["Index"]?.arrayValue, idx.count >= 2 {
+                indexArr = idx.compactMap(\.intValue)
+            } else {
+                indexArr = [0, size]
+            }
+            let rowLen = max(1, w.reduce(0, +))
+            var pos = 0
+            var pairIdx = 0
+            while pairIdx + 1 < indexArr.count && pos + rowLen <= decoded.count {
+                let startObj = indexArr[pairIdx]
+                let count = indexArr[pairIdx + 1]
+                pairIdx += 2
+                for i in 0..<count {
+                    if pos + rowLen > decoded.count { break }
+                    var fieldVals = [0, 0, 0]
+                    var fieldPos = 0
+                    for fieldIdx in 0..<3 {
+                        let width = fieldIdx < w.count ? w[fieldIdx] : 0
+                        var val = 0
+                        for _ in 0..<width {
+                            guard fieldPos + 0 < rowLen, pos + fieldPos < decoded.count else { break }
+                            val = (val << 8) | Int(decoded[pos + fieldPos])
+                            fieldPos += 1
+                        }
+                        fieldVals[fieldIdx] = val
+                    }
+                    let type = (w.count > 0 && w[0] == 0) ? 1 : fieldVals[0]
+                    let objNum = startObj + i
+                    let alreadyPresent = offsets[objNum] != nil || compressed[objNum] != nil
+                    if allowOverride || !alreadyPresent {
+                        if type == 1 {
+                            offsets[objNum] = fieldVals[1]
+                            compressed.removeValue(forKey: objNum)
+                        } else if type == 2 {
+                            compressed[objNum] = (container: fieldVals[1], index: fieldVals[2])
+                            offsets.removeValue(forKey: objNum)
+                        }
+                    }
+                    pos += rowLen
+                }
+            }
+            return dict
+        }
+
+        var currentStart = startXRef
+        while currentStart >= 0 && currentStart < bytes.count && visited.insert(currentStart).inserted {
+            let cursor = PDFScanner(bytes: bytes, index: currentStart)
             let keyword = cursor.readKeyword()
             if keyword == "xref" {
                 while let first = cursor.peekToken() {
@@ -180,79 +343,52 @@ public final class PDFParser {
                           let count = cursor.readInteger() else { break }
                     for i in 0..<count {
                         let entryOffset = cursor.readInteger() ?? 0
-                        _ = cursor.readInteger() // generation
+                        _ = cursor.readInteger()
                         let flag = cursor.readKeyword()
-                        if flag == "n" && entryOffset > 0 {
-                            offsets[startObj + i] = entryOffset
+                        let objNum = startObj + i
+                        if flag == "n" && entryOffset > 0 && offsets[objNum] == nil && compressed[objNum] == nil {
+                            offsets[objNum] = entryOffset
                         }
                     }
                 }
+                var localTrailer = PDFDictionary()
                 if cursor.readKeyword() == "trailer" {
                     if case .dictionary(let d) = cursor.readObject(allowStream: false, parser: nil) {
-                        trailer = d
+                        localTrailer = d
                     }
                 }
-            } else if let prev = cursor.readInteger(), let _ = cursor.readInteger(), cursor.readKeyword() == "obj" {
-                if case .stream(let dict, let rawData) = cursor.readObject(allowStream: true, parser: nil) {
-                    trailer = dict
-                    let wObj = dict["W"]?.arrayValue ?? []
-                    let w = wObj.map { $0.intValue ?? 0 }
-                    let size = dict["Size"]?.intValue ?? 0
-                    let indexArr: [Int]
-                    if let idx = dict["Index"]?.arrayValue, idx.count >= 2 {
-                        indexArr = idx.compactMap(\.intValue)
+                for (k, v) in localTrailer.entries where trailer[k] == nil {
+                    trailer[k] = v
+                }
+                // Hybrid-reference files point to an xref stream via /XRefStm.
+                if let xrefStm = localTrailer["XRefStm"]?.intValue, hybridVisited.insert(xrefStm).inserted {
+                    _ = parseXRefStream(at: xrefStm, allowOverride: false)
+                }
+                if let prev = localTrailer["Prev"]?.intValue {
+                    currentStart = prev
+                } else {
+                    break
+                }
+            } else {
+                if let xrefTrailer = parseXRefStream(at: currentStart, allowOverride: true) {
+                    for (k, v) in xrefTrailer.entries where trailer[k] == nil {
+                        trailer[k] = v
+                    }
+                    if let prev = xrefTrailer["Prev"]?.intValue {
+                        currentStart = prev
                     } else {
-                        indexArr = [0, size]
+                        break
                     }
-                    var decoded = rawData
-                    if let single = dict["Filter"]?.nameValue, single == "FlateDecode" || single == "Fl" {
-                        if let inflated = try? Flate.decode(decoded) { decoded = inflated }
-                    } else if let arr = dict["Filter"]?.arrayValue, arr.compactMap({ $0.nameValue }).contains("FlateDecode") {
-                        if let inflated = try? Flate.decode(decoded) { decoded = inflated }
-                    }
-                    let predictor = dict["DecodeParms"]?.dictionaryValue?["Predictor"]?.intValue ?? 1
-                    if predictor > 1 {
-                        let cols = dict["DecodeParms"]?.dictionaryValue?["Columns"]?.intValue ?? 1
-                        decoded = Flate.undoPredictor(decoded, predictor: predictor, columns: cols)
-                    }
-                    let rowLen = max(1, w.reduce(0, +))
-                    var pos = 0
-                    var pairIdx = 0
-                    while pairIdx + 1 < indexArr.count && pos + rowLen <= decoded.count {
-                        let startObj = indexArr[pairIdx]
-                        let count = indexArr[pairIdx + 1]
-                        pairIdx += 2
-                        for i in 0..<count {
-                            if pos + rowLen > decoded.count { break }
-                            var field = 0
-                            var type = 1
-                            var offsetVal = 0
-                            for fieldIdx in 0..<3 {
-                                let width = fieldIdx < w.count ? w[fieldIdx] : 0
-                                var val = 0
-                                for _ in 0..<width {
-                                    guard pos + field < decoded.count else { break }
-                                    val = (val << 8) | Int(decoded[pos + field])
-                                    field += 1
-                                }
-                                if fieldIdx == 0 { type = width == 0 ? 1 : val }
-                                if fieldIdx == 1 { offsetVal = val }
-                            }
-                            if type == 1 {
-                                offsets[startObj + i] = offsetVal
-                            }
-                            pos += rowLen
-                        }
-                    }
-                    _ = prev
+                } else {
+                    break
                 }
             }
         }
 
-        if offsets.isEmpty {
+        if offsets.isEmpty && compressed.isEmpty {
             offsets = scanLinearObjectOffsets(in: bytes)
         }
-        return (offsets, trailer)
+        return (offsets, compressed, trailer)
     }
 
     private static func scanLinearObjectOffsets(in bytes: [UInt8]) -> [Int: Int] {

@@ -7,6 +7,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import PDFKit
+import CoreText
 import Combine
 
 public struct EditTarget: Equatable {
@@ -21,6 +22,8 @@ public struct EditTarget: Equatable {
     public let text: String?
     public let colorSpace: String?
     public let fontOptions: [FontOption]
+    public let originalFont: PDFFont?
+    public let originalFontExplain: FontMatchExplain?
 
     public init(
         node: DrawNode,
@@ -33,7 +36,9 @@ public struct EditTarget: Equatable {
         strokeArgb: UInt32?,
         text: String?,
         colorSpace: String?,
-        fontOptions: [FontOption] = []
+        fontOptions: [FontOption] = [],
+        originalFont: PDFFont? = nil,
+        originalFontExplain: FontMatchExplain? = nil
     ) {
         self.node = node
         self.caps = caps
@@ -46,6 +51,8 @@ public struct EditTarget: Equatable {
         self.text = text
         self.colorSpace = colorSpace
         self.fontOptions = fontOptions
+        self.originalFont = originalFont
+        self.originalFontExplain = originalFontExplain
     }
 
     public static func == (lhs: EditTarget, rhs: EditTarget) -> Bool {
@@ -99,6 +106,7 @@ public struct PDFUiState: Equatable {
         lhs.canUndo == rhs.canUndo &&
         lhs.canRedo == rhs.canRedo &&
         lhs.documentToken == rhs.documentToken &&
+        lhs.fontCatalogTick == rhs.fontCatalogTick &&
         lhs.error == rhs.error &&
         lhs.statusMessage == rhs.statusMessage
     }
@@ -256,7 +264,9 @@ public final class PDFDocumentViewModel: ObservableObject {
             strokeArgb: caps.canStroke ? node.colorArgb : nil,
             text: caps.canText ? node.text : nil,
             colorSpace: node.colorSpace,
-            fontOptions: caps.canText ? fontCatalog.options() : []
+            fontOptions: caps.canText ? fontCatalog.options() : [],
+            originalFont: caps.canText ? node.font : nil,
+            originalFontExplain: caps.canText ? fontCatalog.explainMatch(original: node.font) : nil
         )
     }
 
@@ -301,6 +311,11 @@ public final class PDFDocumentViewModel: ObservableObject {
     public func inlineFontFace(id: Int) -> FaceSource? {
         guard let page = parsed, let node = findNode(page.root, id: id) else { return nil }
         return fontCatalog.autoMatchFace(original: node.font)
+    }
+
+    public func inlineCoreTextFont(id: Int, size: CGFloat) -> CTFont? {
+        guard let face = inlineFontFace(id: id) else { return nil }
+        return fontCatalog.loadCoreTextFont(face: face, size: size)
     }
 
     public func fontDecisionFor(id: Int) -> FontMatchExplain? {

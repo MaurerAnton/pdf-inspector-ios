@@ -100,6 +100,16 @@ final class PDFInspectorUITests: XCTestCase {
         let pageIndicator = app.staticTexts["toolbar.pageIndicator"]
         XCTAssertTrue(pageIndicator.waitForExistence(timeout: 6))
         XCTAssertEqual(pageIndicator.label, "2 / 2")
+
+        // 10) Close document via toolbar button returns to EmptyStateView.
+        let closeButton = app.buttons["toolbar.closeButton"]
+        XCTAssertTrue(closeButton.waitForExistence(timeout: 5), "Close document button should exist in toolbar")
+        if !closeButton.isHittable {
+            let toolbarScroll = app.scrollViews["toolbar.scroll"]
+            if toolbarScroll.exists { toolbarScroll.swipeRight() }
+        }
+        closeButton.tap()
+        XCTAssertTrue(app.buttons["empty.sampleButton"].waitForExistence(timeout: 6), "Closing document should return to empty state")
     }
 
     func testThemeSettingsSheetAndAccentSelection() throws {

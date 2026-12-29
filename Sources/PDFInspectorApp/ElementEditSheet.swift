@@ -4,11 +4,14 @@
 // Swift port Copyright (c) 2026 Anton Maurer (AGPL-3.0-only)
 
 import SwiftUI
+import UIKit
+import CoreText
 import UniformTypeIdentifiers
 import PDFInspectorCore
 
 struct ElementEditSheet: View {
     let target: EditTarget
+    let fontCatalogTick: Int
     let palette: InspectorPalette
     let onApply: (EditRequest) -> Void
     let onImportFont: (URL) -> Void
@@ -27,12 +30,14 @@ struct ElementEditSheet: View {
 
     init(
         target: EditTarget,
+        fontCatalogTick: Int = 0,
         palette: InspectorPalette,
         onApply: @escaping (EditRequest) -> Void,
         onImportFont: @escaping (URL) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.target = target
+        self.fontCatalogTick = fontCatalogTick
         self.palette = palette
         self.onApply = onApply
         self.onImportFont = onImportFont
@@ -48,6 +53,11 @@ struct ElementEditSheet: View {
         _fill = State(initialValue: target.fillArgb.map(ColorSpaceMath.argbToHex) ?? "")
         _stroke = State(initialValue: target.strokeArgb.map(ColorSpaceMath.argbToHex) ?? "")
         _text = State(initialValue: target.text ?? "")
+    }
+
+    private var liveFontOptions: [FontOption] {
+        _ = fontCatalogTick
+        return target.fontOptions
     }
 
     var body: some View {
@@ -112,6 +122,14 @@ struct ElementEditSheet: View {
                             id: "editSheet.textField"
                         )
 
+                        if !text.isEmpty, !useFallback {
+                            FontRenderedPreview(
+                                text: text,
+                                ctFont: target.originalFont?.makeCoreTextFont(size: 20),
+                                palette: palette
+                            )
+                        }
+
                         Toggle(isOn: $useFallback) {
                             Text("Use fallback font")
                                 .font(.system(size: 14))
@@ -167,10 +185,15 @@ struct ElementEditSheet: View {
     }
 
     private var fontPicker: some View {
+        let options = liveFontOptions
         let label: String
         if fontId == AUTO_FONT_ID {
-            label = "Auto (match original)"
-        } else if let opt = target.fontOptions.first(where: { $0.id == fontId }) {
+            if let pick = target.originalFontExplain?.match {
+                label = "Auto - matches \(pick)"
+            } else {
+                label = "Auto (match original)"
+            }
+        } else if let opt = options.first(where: { $0.id == fontId }) {
             label = Self.fontLabel(opt)
         } else {
             label = "Auto (match original)"
@@ -184,7 +207,7 @@ struct ElementEditSheet: View {
                 Button("Auto (match original)") {
                     fontId = AUTO_FONT_ID
                 }
-                ForEach(target.fontOptions) { opt in
+                ForEach(options) { opt in
                     Button(Self.fontLabel(opt)) {
                         fontId = opt.id
                     }
@@ -252,6 +275,38 @@ struct ElementEditSheet: View {
     private static func format(_ v: Float) -> String {
         if abs(v - v.rounded()) < 0.0001 { return String(Int(v.rounded())) }
         return String(format: "%.2f", v)
+    }
+}
+
+/// Renders live text using the original font's CoreText `CTFont` via `NSAttributedString`
+/// so font swaps and Unicode glyph coverage are previewed accurately.
+private struct FontRenderedPreview: UIViewRepresentable {
+    let text: String
+    let ctFont: CTFont?
+    let palette: InspectorPalette
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 2
+        label.lineBreakMode = .byTruncatingTail
+        label.backgroundColor = .clear
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        let font: UIFont
+        if let ctFont {
+            font = UIFont(descriptor: CTFontCopyFontDescriptor(ctFont), size: 20)
+        } else {
+            font = .systemFont(ofSize: 20)
+        }
+        label.attributedText = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: UIColor.label,
+            ]
+        )
     }
 }
 

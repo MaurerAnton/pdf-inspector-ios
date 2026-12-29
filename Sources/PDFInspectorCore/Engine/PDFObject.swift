@@ -82,6 +82,11 @@ public enum PDFObject: Equatable, Sendable {
         return nil
     }
 
+    public var referenceValue: PDFReference? {
+        if case .reference(let r) = self { return r }
+        return nil
+    }
+
     public var stringBytes: [UInt8]? {
         if case .string(let bytes) = self { return bytes }
         return nil

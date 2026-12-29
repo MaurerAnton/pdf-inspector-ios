@@ -27,6 +27,7 @@ struct InspectorToolbar: View {
     let onUndo: () -> Void
     let onRedo: () -> Void
     let onOpen: () -> Void
+    let onClose: () -> Void
     let onSave: () -> Void
     let onSettings: () -> Void
 
@@ -57,6 +58,7 @@ struct InspectorToolbar: View {
                     )
 
                     ToolbarIconButton(systemName: "folder", label: "Open a PDF", id: "toolbar.openButton", action: onOpen)
+                    ToolbarIconButton(systemName: "xmark.circle", label: "Close document", id: "toolbar.closeButton", action: onClose)
 
                     ToolDivider(color: palette.outlineVariant)
 

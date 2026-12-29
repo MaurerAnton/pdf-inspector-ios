@@ -50,9 +50,12 @@ public struct PageResources: Equatable, Sendable {
                     ?? name
                 let isType0 = parser.resolve(fDict["Subtype"] ?? .null).nameValue == "Type0"
                 var descDict = parser.resolveDictionary(fDict["FontDescriptor"] ?? .null)
-                if descDict == nil, let arr = fDict["DescendantFonts"]?.arrayValue, let first = arr.first {
-                    let descFont = parser.resolveDictionary(first)
-                    descDict = parser.resolveDictionary(descFont?["FontDescriptor"] ?? .null)
+                var descendantDict: PDFDictionary?
+                if let arr = parser.resolve(fDict["DescendantFonts"] ?? .null).arrayValue, let first = arr.first {
+                    descendantDict = parser.resolveDictionary(first)
+                    if descDict == nil {
+                        descDict = parser.resolveDictionary(descendantDict?["FontDescriptor"] ?? .null)
+                    }
                 }
                 let descriptor = buildDescriptor(
                     baseFont: baseFont,
@@ -60,12 +63,30 @@ public struct PageResources: Equatable, Sendable {
                     parser: parser
                 )
                 var widths: [UInt16: Float] = [:]
+                var defaultWidth: Float = 500
+                if isType0 {
+                    defaultWidth = parser.resolve(descendantDict?["DW"] ?? .null).floatValue ?? 1000
+                    if let wArr = parser.resolve(descendantDict?["W"] ?? .null).arrayValue {
+                        parseCIDWidths(wArr, parser: parser, into: &widths)
+                    }
+                }
                 if let firstChar = parser.resolve(fDict["FirstChar"] ?? .null).intValue,
                    let widthArr = parser.resolve(fDict["Widths"] ?? .null).arrayValue {
                     for (idx, w) in widthArr.enumerated() {
                         if let fv = parser.resolve(w).floatValue {
-                            widths[UInt16(max(0, firstChar + idx))] = fv
+                            let code = firstChar + idx
+                            if code >= 0 && code <= 0xFFFF {
+                                widths[UInt16(code)] = fv
+                            }
                         }
+                    }
+                }
+                var unicodeMap: [UInt16: String] = [:]
+                if let tuObj = fDict["ToUnicode"] {
+                    let resolvedTU = parser.resolve(tuObj)
+                    if case .stream(let tuDict, let raw) = resolvedTU {
+                        let cmapBytes = parser.decodeStreamData(tuDict, rawData: raw)
+                        unicodeMap = CMapCodec.parse(cmapBytes)
                     }
                 }
                 resources.fonts[name] = PDFFont(
@@ -73,7 +94,9 @@ public struct PageResources: Equatable, Sendable {
                     isTwoByte: isType0,
                     fontDescriptor: descriptor,
                     widths: widths,
-                    resourceName: name
+                    defaultWidth: defaultWidth,
+                    resourceName: name,
+                    unicodeMap: unicodeMap
                 )
             }
         }
@@ -109,6 +132,44 @@ public struct PageResources: Equatable, Sendable {
             }
         }
         return resources
+    }
+
+    /// Parses a CIDFont `/W` width array in both forms:
+    /// `c [w1 w2 ...]` and `cFirst cLast w`.
+    private static func parseCIDWidths(_ arr: [PDFObject], parser: PDFParser, into widths: inout [UInt16: Float]) {
+        var i = 0
+        while i < arr.count {
+            guard let first = parser.resolve(arr[i]).intValue else {
+                i += 1
+                continue
+            }
+            if i + 1 < arr.count {
+                let nextObj = parser.resolve(arr[i + 1])
+                if case .array(let list) = nextObj {
+                    for (offset, item) in list.enumerated() {
+                        if let w = parser.resolve(item).floatValue {
+                            let code = first + offset
+                            if code >= 0 && code <= 0xFFFF {
+                                widths[UInt16(code)] = w
+                            }
+                        }
+                    }
+                    i += 2
+                    continue
+                } else if let last = nextObj.intValue, i + 2 < arr.count,
+                          let w = parser.resolve(arr[i + 2]).floatValue, last >= first {
+                    let end = min(last, first + 65535)
+                    for code in first...end {
+                        if code >= 0 && code <= 0xFFFF {
+                            widths[UInt16(code)] = w
+                        }
+                    }
+                    i += 3
+                    continue
+                }
+            }
+            i += 1
+        }
     }
 
     private static func buildDescriptor(baseFont: String, dict: PDFDictionary?, parser: PDFParser) -> PDFFontDescriptor {

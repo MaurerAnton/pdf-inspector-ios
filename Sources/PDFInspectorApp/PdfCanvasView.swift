@@ -4,6 +4,7 @@
 // Swift port Copyright (c) 2026 Anton Maurer (AGPL-3.0-only)
 
 import SwiftUI
+import UIKit
 import PDFInspectorCore
 
 struct LeafRect: Equatable {
@@ -158,9 +159,16 @@ struct PdfCanvasView: View {
                 }
             }
             .frame(width: viewportW, height: viewportH)
+            .overlay {
+                FourFingerTapOverlay {
+                    showDebug.toggle()
+                }
+                .allowsHitTesting(true)
+            }
             .clipped()
             .onAppear {
                 applyFitMode(fitMode, viewportW: viewportW, viewportH: viewportH)
+                if showDebug { memStats = MemStats.current() }
             }
             .onChange(of: fitMode) { newMode in
                 applyFitMode(newMode, viewportW: viewportW, viewportH: viewportH)
@@ -168,9 +176,14 @@ struct PdfCanvasView: View {
             .onChange(of: pageIndex) { _ in
                 sharpTile = nil
             }
-            .onChange(of: showDebug) { visible in
-                if visible {
+            .task(id: showDebug) {
+                if showDebug {
                     memStats = MemStats.current()
+                    while !Task.isCancelled && showDebug {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        if Task.isCancelled || !showDebug { break }
+                        memStats = MemStats.current()
+                    }
                 }
             }
         }
@@ -212,6 +225,70 @@ struct PdfCanvasView: View {
         let src = RectF(left: Float(left), top: Float(top), right: Float(right), bottom: Float(bottom))
         if let tileImg = renderTile(pageIndex, src, outW, outH) {
             sharpTile = (tileImg, src)
+        }
+    }
+}
+
+/// UIViewControllerRepresentable bridge attaching a real 4-finger `UITapGestureRecognizer`
+/// (`numberOfTouchesRequired = 4`) matching upstream `PdfCanvas.kt` fourFingerTap.
+private struct FourFingerTapOverlay: UIViewControllerRepresentable {
+    let onTap: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTap: onTap)
+    }
+
+    func makeUIViewController(context: Context) -> PassthroughViewController {
+        let vc = PassthroughViewController()
+        let recognizer = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap))
+        recognizer.numberOfTouchesRequired = 4
+        recognizer.numberOfTapsRequired = 1
+        recognizer.cancelsTouchesInView = false
+        recognizer.delegate = context.coordinator
+        vc.view.addGestureRecognizer(recognizer)
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: PassthroughViewController, context: Context) {
+        context.coordinator.onTap = onTap
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onTap: () -> Void
+
+        init(onTap: @escaping () -> Void) {
+            self.onTap = onTap
+        }
+
+        @objc func handleTap() {
+            onTap()
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+
+    final class PassthroughViewController: UIViewController {
+        override func loadView() {
+            let v = FourFingerPassthroughView()
+            v.backgroundColor = .clear
+            self.view = v
+        }
+    }
+
+    final class FourFingerPassthroughView: UIView {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else {
+                return nil
+            }
+            let activeTouches = event?.allTouches?.filter {
+                $0.phase == .began || $0.phase == .moved || $0.phase == .stationary
+            }.count ?? 0
+            if activeTouches >= 4 {
+                return super.hitTest(point, with: event)
+            }
+            return nil
         }
     }
 }
