@@ -87,12 +87,12 @@ final class ContentStreamEngineTests: XCTestCase {
         let parsed = ContentStreamEngine.parse(content: content)
         XCTAssertEqual(parsed.leaves.count, 2)
         let first = parsed.leaves[0]
-        XCTAssertEqual(first.bounds?.minX, 110, accuracy: 0.01)
-        XCTAssertEqual(first.bounds?.minY, 70, accuracy: 0.01)
+        XCTAssertEqual(first.bounds!.minX, 110, accuracy: 0.01)
+        XCTAssertEqual(first.bounds!.minY, 70, accuracy: 0.01)
         XCTAssertEqual(first.colorArgb, 0xFF0000FF)
         let second = parsed.leaves[1]
-        XCTAssertEqual(second.bounds?.minX, 40, accuracy: 0.01)
-        XCTAssertEqual(second.bounds?.minY, 40, accuracy: 0.01)
+        XCTAssertEqual(second.bounds!.minX, 40, accuracy: 0.01)
+        XCTAssertEqual(second.bounds!.minY, 40, accuracy: 0.01)
         XCTAssertEqual(second.colorArgb, 0xFF00FF00)
         XCTAssertTrue(parsed.leaves.count == 2)
         let group = parsed.root.children.first(where: { $0.kind == .group })
@@ -134,10 +134,10 @@ final class ContentStreamEngineTests: XCTestCase {
         let path = parsed.leaves.first(where: { $0.kind == .path })
         XCTAssertNotNil(path)
         XCTAssertEqual(path?.label, "Path stroke")
-        XCTAssertEqual(path?.bounds?.minX, 10, accuracy: 0.01)
-        XCTAssertEqual(path?.bounds?.maxX, 100, accuracy: 0.01)
-        XCTAssertEqual(path?.bounds?.minY, 10, accuracy: 0.01)
-        XCTAssertEqual(path?.bounds?.maxY, 90, accuracy: 0.01)
+        XCTAssertEqual(path!.bounds!.minX, 10, accuracy: 0.01)
+        XCTAssertEqual(path!.bounds!.maxX, 100, accuracy: 0.01)
+        XCTAssertEqual(path!.bounds!.minY, 10, accuracy: 0.01)
+        XCTAssertEqual(path!.bounds!.maxY, 90, accuracy: 0.01)
     }
 
     func testXObjectImageAndForm() {
@@ -157,10 +157,10 @@ final class ContentStreamEngineTests: XCTestCase {
         let imageNode = parsed.leaves.first(where: { $0.label == "Image" })
         let formNode = parsed.leaves.first(where: { $0.label == "Form" })
         XCTAssertEqual(imageNode?.detail, "Im1  320×200")
-        XCTAssertEqual(imageNode?.bounds?.minX, 51, accuracy: 0.01)
-        XCTAssertEqual(imageNode?.bounds?.minY, 61, accuracy: 0.01)
-        XCTAssertEqual(formNode?.bounds?.maxX, 120, accuracy: 0.01)
-        XCTAssertEqual(formNode?.bounds?.maxY, 80, accuracy: 0.01)
+        XCTAssertEqual(imageNode!.bounds!.minX, 51, accuracy: 0.01)
+        XCTAssertEqual(imageNode!.bounds!.minY, 61, accuracy: 0.01)
+        XCTAssertEqual(formNode!.bounds!.maxX, 120, accuracy: 0.01)
+        XCTAssertEqual(formNode!.bounds!.maxY, 80, accuracy: 0.01)
     }
 
     private func buildSamplePdf() -> Data {

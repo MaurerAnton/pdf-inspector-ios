@@ -66,7 +66,7 @@ final class FontCatalogTests: XCTestCase {
         let catalog = FontCatalog(customDirectory: tempDir)
         let customSerif = PDFFont(
             baseFontName: "CustomUnknownSerif",
-            fontDescriptor: PDFFontDescriptor(fontName: "CustomUnknownSerif", isSerif: true, fontWeight: 400)
+            fontDescriptor: PDFFontDescriptor(fontName: "CustomUnknownSerif", fontWeight: 400, isSerif: true)
         )
         let matchId = catalog.autoMatchId(original: customSerif)
         XCTAssertEqual(matchId, "bundled:LiberationSerif-Regular")

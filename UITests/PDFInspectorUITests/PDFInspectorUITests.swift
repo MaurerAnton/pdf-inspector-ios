@@ -43,7 +43,9 @@ final class PDFInspectorUITests: XCTestCase {
         debugOverlay.tap()
 
         // 5) Find first leaf row in inspector tree and select it.
-        let firstRow = app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH 'inspector.row.'")).element(boundBy: 1)
+        let firstRow = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'inspector.row.'"))
+            .element(boundBy: 1)
         XCTAssertTrue(firstRow.waitForExistence(timeout: 6), "Inspector tree rows should exist")
         firstRow.tap()
 

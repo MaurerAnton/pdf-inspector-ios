@@ -33,16 +33,16 @@ struct InspectorToolbar: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(fileName)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(palette.onSurface)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 6)
+                .frame(maxWidth: 76, alignment: .leading)
+                .padding(.leading, 4)
                 .accessibilityIdentifier("toolbar.fileName")
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
+                HStack(spacing: 1) {
                     if copyText != nil {
                         ToolbarIconButton(systemName: "doc.on.doc", label: "Copy text", id: "toolbar.copyButton", action: onCopyText)
                     }
@@ -155,8 +155,8 @@ private struct ToolbarIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .medium))
-                .frame(width: 34, height: 34)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 28, height: 32)
                 .foregroundColor(disabled ? Color.secondary.opacity(0.4) : (tint ?? Color.primary))
         }
         .disabled(disabled)
