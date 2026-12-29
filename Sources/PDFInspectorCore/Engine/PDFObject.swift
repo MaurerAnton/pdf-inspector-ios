@@ -186,7 +186,7 @@ public enum PDFObject: Equatable, Sendable {
         case .stream(let dict, let data):
             var copy = dict
             copy["Length"] = .integer(data.count)
-            var out = copy.serialize()
+            var out = PDFObject.dictionary(copy).serialize()
             out.append(contentsOf: "\nstream\n".utf8)
             out.append(contentsOf: data)
             out.append(contentsOf: "\nendstream".utf8)

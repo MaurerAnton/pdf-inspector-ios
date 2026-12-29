@@ -179,7 +179,7 @@ public struct PageResources: Equatable, Sendable {
                 return (SeparationColorSpace(colorantName: colorant, alternate: alt), nil, "Separation (\(colorant))")
             case "ICCBased":
                 var nComps = 3
-                var profileName: String?
+                let profileName: String? = nil
                 var alt: (any PDFColorSpaceProtocol)?
                 if arr.count > 1, let stream = parser?.resolve(arr[1]), case .stream(let d, _) = stream {
                     nComps = parser?.resolve(d["N"] ?? .null).intValue ?? 3
