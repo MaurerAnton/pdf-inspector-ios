@@ -33,10 +33,10 @@ struct PdfCanvasView: View {
 
     @State private var sharpTile: (image: UIImage, src: RectF)?
     @State private var memStats = MemStats.current()
-    @GestureState private var gestureScale: CGFloat = 1.0
-    @GestureState private var gestureTranslation: CGSize = .zero
-    @State private var baseScale: CGFloat = 1.0
-    @State private var baseOffset: CGSize = .zero
+    @State private var gestureZoom: CGFloat = 1.0
+    @State private var gesturePan: CGSize = .zero
+    @State private var gestureStartScale: CGFloat = 1.0
+    @State private var gestureStartOffset: CGSize = .zero
 
     private static let minScale: CGFloat = 0.1
     private static let maxScale: CGFloat = 12.0
@@ -46,21 +46,24 @@ struct PdfCanvasView: View {
         GeometryReader { geo in
             let viewportW = max(1, geo.size.width)
             let viewportH = max(1, geo.size.height)
-            let liveScale = min(Self.maxScale, max(Self.minScale, scale * gestureScale))
+            let liveScale = min(Self.maxScale, max(Self.minScale, scale * gestureZoom))
             let liveOffset = CGSize(
-                width: offset.width + gestureTranslation.width,
-                height: offset.height + gestureTranslation.height
+                width: offset.width + gesturePan.width,
+                height: offset.height + gesturePan.height
             )
 
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in
                     context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(backdropColor))
 
-                    context.saveGState()
-                    context.translateBy(x: liveOffset.width, y: liveOffset.height)
-                    context.scaleBy(x: liveScale, y: liveScale)
+                    var layer = context
+                    layer.translateBy(x: liveOffset.width, y: liveOffset.height)
+                    layer.scaleBy(x: liveScale, y: liveScale)
 
-                    context.draw(Image(uiImage: image), in: CGRect(x: 0, y: 0, width: image.size.width, height: image.size.height))
+                    layer.draw(
+                        Image(uiImage: image),
+                        in: CGRect(x: 0, y: 0, width: image.size.width, height: image.size.height)
+                    )
 
                     if let tile = sharpTile {
                         let dst = CGRect(
@@ -69,53 +72,62 @@ struct PdfCanvasView: View {
                             width: CGFloat(tile.src.width),
                             height: CGFloat(tile.src.height)
                         )
-                        context.draw(Image(uiImage: tile.image), in: dst)
+                        layer.draw(Image(uiImage: tile.image), in: dst)
                     }
 
                     let runStroke = max(0.4, 1.0 / liveScale)
                     for rb in runBoxes where rb.id != editingRunId {
                         let rect = rb.rect.cgRect
-                        context.fill(Path(rect), with: .color(textBoxColor.opacity(0.06)))
-                        context.stroke(Path(rect), with: .color(textBoxColor.opacity(0.5)), lineWidth: runStroke)
+                        layer.fill(Path(rect), with: .color(textBoxColor.opacity(0.06)))
+                        layer.stroke(Path(rect), with: .color(textBoxColor.opacity(0.5)), lineWidth: runStroke)
                     }
 
                     if let r = selectedRect {
                         let rect = r.cgRect
-                        context.fill(Path(rect), with: .color(highlightColor.opacity(0.18)))
-                        context.stroke(Path(rect), with: .color(highlightColor), lineWidth: max(1.0, 2.0 / liveScale))
+                        layer.fill(Path(rect), with: .color(highlightColor.opacity(0.18)))
+                        layer.stroke(Path(rect), with: .color(highlightColor), lineWidth: max(1.0, 2.0 / liveScale))
                     }
-
-                    context.restoreGState()
                 }
                 .contentShape(Rectangle())
                 .gesture(
-                    SimultaneousGesture(
-                        MagnificationGesture(),
-                        DragGesture(minimumDistance: 2)
-                    )
-                    .updating($gestureScale) { value, state, _ in
-                        state = value.0
-                    }
-                    .updating($gestureTranslation) { value, state, _ in
-                        state = value.1.translation
-                    }
-                    .onEnded { value in
-                        let zoom = value.0
-                        let pan = value.1.translation
-                        guard zoom != 1.0 || pan != .zero else { return }
-                        onUserTransform()
-                        let oldScale = max(Self.minScale, scale)
-                        let newScale = min(Self.maxScale, max(Self.minScale, oldScale * zoom))
-                        let centroid = CGPoint(x: viewportW * 0.5, y: viewportH * 0.5)
-                        let originX = (centroid.x - offset.width) * (newScale / oldScale)
-                        let originY = (centroid.y - offset.height) * (newScale / oldScale)
-                        offset = CGSize(
-                            width: centroid.x - originX + pan.width,
-                            height: centroid.y - originY + pan.height
-                        )
-                        scale = newScale
-                        scheduleSharpTile(viewportW: viewportW, viewportH: viewportH)
-                    }
+                    MagnificationGesture()
+                        .onChanged { value in
+                            if gestureZoom == 1.0 {
+                                gestureStartScale = max(Self.minScale, scale)
+                                gestureStartOffset = offset
+                            }
+                            gestureZoom = value
+                            onUserTransform()
+                        }
+                        .onEnded { value in
+                            let oldScale = max(Self.minScale, scale)
+                            let newScale = min(Self.maxScale, max(Self.minScale, oldScale * value))
+                            let centroid = CGPoint(x: viewportW * 0.5, y: viewportH * 0.5)
+                            let originX = (centroid.x - offset.width) * (newScale / oldScale)
+                            let originY = (centroid.y - offset.height) * (newScale / oldScale)
+                            offset = CGSize(
+                                width: centroid.x - originX,
+                                height: centroid.y - originY
+                            )
+                            scale = newScale
+                            gestureZoom = 1.0
+                            scheduleSharpTile(viewportW: viewportW, viewportH: viewportH)
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 2)
+                        .onChanged { value in
+                            gesturePan = value.translation
+                            onUserTransform()
+                        }
+                        .onEnded { value in
+                            offset = CGSize(
+                                width: offset.width + value.translation.width,
+                                height: offset.height + value.translation.height
+                            )
+                            gesturePan = .zero
+                            scheduleSharpTile(viewportW: viewportW, viewportH: viewportH)
+                        }
                 )
                 .simultaneousGesture(
                     SpatialTapGesture()
