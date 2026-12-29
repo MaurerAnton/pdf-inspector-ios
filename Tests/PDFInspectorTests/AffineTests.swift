@@ -45,7 +45,7 @@ final class AffineTests: XCTestCase {
 
     func testTranslateAndScaleComposition() {
         let m = Affine.translate(tx: 10, ty: 20).then(Affine.scale(sx: 2, sy: 3))
-        XCTAssertEqual(m.mapX(5, 4), 20, accuracy: 1e-4)
+        XCTAssertEqual(m.mapX(5, 4), 30, accuracy: 1e-4)
         XCTAssertEqual(m.mapY(5, 4), 72, accuracy: 1e-4)
     }
 

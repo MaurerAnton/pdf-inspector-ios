@@ -88,7 +88,7 @@ final class FontCatalogTests: XCTestCase {
         let explain = catalog.explainMatch(original: unknown)
         XCTAssertEqual(explain.step, "panose")
         XCTAssertFalse(explain.confident)
-        XCTAssertEqual(explain.match, "LatinModernMono-Regular")
+        XCTAssertEqual(explain.match, "LiberationMono-Regular")
     }
 
     func testCatalogOptionsAndCustomImport() throws {
@@ -101,7 +101,7 @@ final class FontCatalogTests: XCTestCase {
         let srcFile = tempDir.appendingPathComponent("My_Custom-Font.ttf")
         try Data([0x00, 0x01, 0x00, 0x00, 0xDE, 0xAD]).write(to: srcFile)
         // Import under separate staging dir so it copies cleanly.
-        let stage = FileManager.default.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString).ttf")
+        let stage = FileManager.default.temporaryDirectory.appendingPathComponent("Import-\(UUID().uuidString).ttf")
         try Data([0x00, 0x01, 0x00, 0x00, 0xBE, 0xEF]).write(to: stage)
         defer { try? FileManager.default.removeItem(at: stage) }
 

@@ -130,6 +130,14 @@ public final class PDFDocumentSession {
         revision += 1
     }
 
+    public func registerFont(pageIndex: Int, resourceName: String, font: PDFFont) {
+        guard pageIndex >= 0 && pageIndex < pageReferences.count else { return }
+        let pageNum = pageReferences[pageIndex].number
+        var fonts = updatedResourceFonts[pageNum] ?? [:]
+        fonts[resourceName] = font
+        updatedResourceFonts[pageNum] = fonts
+    }
+
     /// Appends a rendered PDF appearance overlay on top of the page content stream without
     /// discarding original content, ensuring CoreGraphics/PDFKit render matches edited state.
     public func replacePageContent(pageIndex: Int, with content: Data) {
@@ -154,12 +162,13 @@ public final class PDFDocumentSession {
         for num in allObjectNums {
             if let offset = parser.objectOffset(for: num), let rawObj = parser.object(at: offset) {
                 if case .stream(let dict, let payload) = rawObj {
-                    let data = recompress ? ((try? Flate.encode(payload)) ?? payload) : payload
-                    var d = dict
-                    if recompress {
+                    if recompress && dict["Filter"] == nil, let encoded = try? Flate.encode(payload) {
+                        var d = dict
                         d["Filter"] = .name("FlateDecode")
+                        objectBodies[num] = PDFObject.stream(dictionary: d, data: encoded).serialize()
+                    } else {
+                        objectBodies[num] = PDFObject.stream(dictionary: dict, data: payload).serialize()
                     }
-                    objectBodies[num] = PDFObject.stream(dictionary: d, data: data).serialize()
                 } else {
                     objectBodies[num] = rawObj.serialize()
                 }
@@ -354,6 +363,9 @@ public enum ElementEditor {
     ) -> EditResult {
         let result = rebuild(tokens: tokens, node: node, request: request, substituteFont: substituteFont, subScale: subScale)
         if case .applied(let updatedTokens) = result {
+            if let sub = substituteFont {
+                document.registerFont(pageIndex: pageIndex, resourceName: ensureFontResource(font: sub), font: sub)
+            }
             writeStream(document: document, pageIndex: pageIndex, tokens: updatedTokens)
         }
         return result
@@ -472,8 +484,8 @@ public enum ElementEditor {
                 out.append(.real(node.fontSize * subScale))
                 out.append(.op("Tf"))
             }
-            if node.endIndex > node.startIndex {
-                for i in node.startIndex..<(node.endIndex) {
+            if node.endIndex > node.startIndex + 1 {
+                for i in node.startIndex..<(node.endIndex - 1) {
                     out.append(tokens[i])
                 }
             }

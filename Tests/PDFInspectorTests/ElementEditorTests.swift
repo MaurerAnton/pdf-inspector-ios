@@ -240,7 +240,7 @@ final class ElementEditorTests: XCTestCase {
 
         let fillPath = DrawNode(
             id: 2, kind: .path, label: "Path fill", detail: "",
-            startIndex: 14, endIndex: 19, bounds: Bounds(minX: 50, minY: 50, maxX: 60, maxY: 60),
+            startIndex: 14, endIndex: 23, bounds: Bounds(minX: 50, minY: 50, maxX: 60, maxY: 60),
             colorArgb: 0xFFFF0000, raw: "", children: [], ctm: .identity
         )
         let fillCaps = ElementEditor.capabilities(tokens: tokens, node: fillPath)
@@ -251,7 +251,7 @@ final class ElementEditorTests: XCTestCase {
 
         let strokePath = DrawNode(
             id: 3, kind: .path, label: "Path stroke", detail: "",
-            startIndex: 24, endIndex: 29, bounds: Bounds(minX: 20, minY: 20, maxX: 25, maxY: 25),
+            startIndex: 31, endIndex: 36, bounds: Bounds(minX: 20, minY: 20, maxX: 25, maxY: 25),
             colorArgb: 0xFF00FF00, raw: "", children: [], ctm: .identity
         )
         let strokeCaps = ElementEditor.capabilities(tokens: tokens, node: strokePath)

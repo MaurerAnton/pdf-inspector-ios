@@ -71,7 +71,7 @@ final class ContentStreamEngineTests: XCTestCase {
 
     func testASCIIHexAndASCII85Decoding() {
         XCTAssertEqual(Flate.decodeASCIIHex(Array("48656C6C6F>".utf8)), Array("Hello".utf8))
-        XCTAssertEqual(Flate.decodeASCII85(Array("87cURD]i,\"Ebo80~>".utf8)), Array("Hello world".utf8))
+        XCTAssertEqual(Flate.decodeASCII85(Array("87cURD]i,\"Ebo80~>".utf8)), Array("Hello World!".utf8))
     }
 
     func testGraphicsStateGroupsAndCTMTransform() {
@@ -157,8 +157,10 @@ final class ContentStreamEngineTests: XCTestCase {
         let imageNode = parsed.leaves.first(where: { $0.label == "Image" })
         let formNode = parsed.leaves.first(where: { $0.label == "Form" })
         XCTAssertEqual(imageNode?.detail, "Im1  320×200")
-        XCTAssertEqual(imageNode!.bounds!.minX, 51, accuracy: 0.01)
-        XCTAssertEqual(imageNode!.bounds!.minY, 61, accuracy: 0.01)
+        XCTAssertEqual(imageNode!.bounds!.minX, 50, accuracy: 0.01)
+        XCTAssertEqual(imageNode!.bounds!.maxX, 51, accuracy: 0.01)
+        XCTAssertEqual(imageNode!.bounds!.minY, 60, accuracy: 0.01)
+        XCTAssertEqual(imageNode!.bounds!.maxY, 61, accuracy: 0.01)
         XCTAssertEqual(formNode!.bounds!.maxX, 120, accuracy: 0.01)
         XCTAssertEqual(formNode!.bounds!.maxY, 80, accuracy: 0.01)
     }

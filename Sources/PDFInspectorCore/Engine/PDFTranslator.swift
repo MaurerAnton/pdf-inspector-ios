@@ -224,17 +224,18 @@ public final class PDFParser {
                         pairIdx += 2
                         for i in 0..<count {
                             if pos + rowLen > decoded.count { break }
-                            var field = 1
+                            var field = 0
                             var type = 1
                             var offsetVal = 0
                             for fieldIdx in 0..<3 {
                                 let width = fieldIdx < w.count ? w[fieldIdx] : 0
                                 var val = 0
                                 for _ in 0..<width {
+                                    guard pos + field < decoded.count else { break }
                                     val = (val << 8) | Int(decoded[pos + field])
                                     field += 1
                                 }
-                                if fieldIdx == 0 { type = val }
+                                if fieldIdx == 0 { type = width == 0 ? 1 : val }
                                 if fieldIdx == 1 { offsetVal = val }
                             }
                             if type == 1 {
@@ -367,14 +368,14 @@ public final class PDFScanner {
 
     /// Reads one PDF body object or content-stream token.
     public func readObject(allowStream: Bool = false, parser: PDFParser? = nil, contentStreamMode: Bool = false) -> PDFObject? {
-        if allowStream {
-            return readObjectOrStream()
-        }
         skipWhitespaceAndComments()
         guard index < bytes.count else { return nil }
         let b = bytes[index]
 
         if b == 0x3C && index + 1 < bytes.count && bytes[index + 1] == 0x3C {
+            if allowStream {
+                return readObjectOrStream(parser: parser)
+            }
             let dict = readDictionary(parser: parser)
             return .dictionary(dict)
         }
@@ -552,8 +553,9 @@ public final class PDFScanner {
     }
 
     /// Reads the dictionary and optional `stream ... endstream` payload at the current cursor.
-    public func readObjectOrStream() -> PDFObject? {
-        let dict = readDictionary(parser: nil)
+    public func readObjectOrStream(parser: PDFParser? = nil) -> PDFObject? {
+        skipWhitespaceAndComments()
+        let dict = readDictionary(parser: parser)
         let saved = index
         skipWhitespaceAndComments()
         if index + 6 <= bytes.count, String(bytes: bytes[index..<(index + 6)], encoding: .ascii) == "stream" {
@@ -561,7 +563,13 @@ public final class PDFScanner {
             if index < bytes.count && bytes[index] == 0x0D { index += 1 }
             if index < bytes.count && bytes[index] == 0x0A { index += 1 }
             let dataStart = index
-            let length = dict["Length"]?.intValue ?? -1
+            let resolvedLength: Int?
+            if let lenObj = dict["Length"] {
+                resolvedLength = (parser?.resolve(lenObj) ?? lenObj).intValue
+            } else {
+                resolvedLength = nil
+            }
+            let length = resolvedLength ?? -1
             var dataEnd = -1
             if length >= 0 && dataStart + length <= bytes.count {
                 dataEnd = dataStart + length
