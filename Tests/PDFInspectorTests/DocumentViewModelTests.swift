@@ -45,8 +45,11 @@ final class DocumentViewModelTests: XCTestCase {
         XCTAssertEqual(vm.state.revealTick, 1)
         XCTAssertNotNil(vm.selectedText())
 
+        var copiedText: String?
+        vm.copyToClipboard = { copiedText = $0 }
         vm.copySelectedText()
-        XCTAssertEqual(UIPasteboard.general.string, textLeaf.text)
+        XCTAssertEqual(copiedText, textLeaf.text)
+        XCTAssertEqual(vm.state.statusMessage, "Copied text")
 
         let beforeCount = vm.state.expanded.count
         vm.toggleExpand(id: 0)

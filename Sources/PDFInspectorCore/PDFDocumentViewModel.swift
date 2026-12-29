@@ -122,6 +122,7 @@ public final class PDFDocumentViewModel: ObservableObject {
     public private(set) var documentSession: PDFDocumentSession?
     public private(set) var parsed: ParsedPage?
     public var fontCatalog: FontCatalog
+    public var copyToClipboard: (String) -> Void = { UIPasteboard.general.string = $0 }
 
     private var undoStack: [EditSnapshot] = []
     private var redoStack: [EditSnapshot] = []
@@ -212,7 +213,7 @@ public final class PDFDocumentViewModel: ObservableObject {
 
     public func copySelectedText() {
         guard let text = selectedText(), !text.isEmpty else { return }
-        UIPasteboard.general.string = text
+        copyToClipboard(text)
         state.statusMessage = "Copied text"
     }
 
