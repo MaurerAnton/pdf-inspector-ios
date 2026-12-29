@@ -52,8 +52,9 @@ final class DocumentViewModelTests: XCTestCase {
         XCTAssertEqual(vm.state.statusMessage, "Copied text")
 
         let beforeCount = vm.state.expanded.count
+        let wasExpanded = vm.state.expanded.contains(0)
         vm.toggleExpand(id: 0)
-        XCTAssertEqual(vm.state.expanded.count, beforeCount + 1)
+        XCTAssertEqual(vm.state.expanded.count, wasExpanded ? beforeCount - 1 : beforeCount + 1)
         vm.toggleExpand(id: 0)
         XCTAssertEqual(vm.state.expanded.count, beforeCount)
 

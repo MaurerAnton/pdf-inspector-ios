@@ -57,6 +57,7 @@ struct DebugOverlayView: View {
         .padding(12)
         .onTapGesture(perform: onDismiss)
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("debugOverlay.container")
     }
 

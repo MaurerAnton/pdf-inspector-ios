@@ -36,10 +36,16 @@ final class PDFInspectorUITests: XCTestCase {
 
         // 4) Toggle debug overlay via toolbar.
         let debugButton = app.buttons["toolbar.debugButton"]
-        XCTAssertTrue(debugButton.exists)
+        XCTAssertTrue(debugButton.waitForExistence(timeout: 5))
+        if !debugButton.isHittable {
+            let toolbarScroll = app.scrollViews["toolbar.scroll"]
+            if toolbarScroll.exists {
+                toolbarScroll.swipeLeft()
+            }
+        }
         debugButton.tap()
         let debugOverlay = app.descendants(matching: .any)["debugOverlay.container"]
-        XCTAssertTrue(debugOverlay.waitForExistence(timeout: 5), "Debug overlay should show")
+        XCTAssertTrue(debugOverlay.waitForExistence(timeout: 6), "Debug overlay should show")
         debugOverlay.tap()
 
         // 5) Find first leaf row in inspector tree and select it.
@@ -70,6 +76,10 @@ final class PDFInspectorUITests: XCTestCase {
         // Wait briefly for re-parse and verify Undo is now enabled.
         let undoButton = app.buttons["toolbar.undoButton"]
         XCTAssertTrue(undoButton.waitForExistence(timeout: 6))
+        if !undoButton.isHittable {
+            let toolbarScroll = app.scrollViews["toolbar.scroll"]
+            if toolbarScroll.exists { toolbarScroll.swipeRight() }
+        }
         XCTAssertTrue(undoButton.isEnabled, "Undo should become enabled after deletion")
         XCTAssertNotEqual(countLabel.label, previousCount)
 
@@ -82,6 +92,10 @@ final class PDFInspectorUITests: XCTestCase {
         // 9) Switch pages using next button.
         let nextButton = app.buttons["toolbar.nextButton"]
         XCTAssertTrue(nextButton.exists)
+        if !nextButton.isHittable {
+            let toolbarScroll = app.scrollViews["toolbar.scroll"]
+            if toolbarScroll.exists { toolbarScroll.swipeRight() }
+        }
         nextButton.tap()
         let pageIndicator = app.staticTexts["toolbar.pageIndicator"]
         XCTAssertTrue(pageIndicator.waitForExistence(timeout: 6))

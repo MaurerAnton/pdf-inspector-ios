@@ -134,6 +134,7 @@ struct InspectorToolbar: View {
                     )
                 }
             }
+            .accessibilityIdentifier("toolbar.scroll")
         }
         .padding(.horizontal, 8)
         .frame(height: 54)

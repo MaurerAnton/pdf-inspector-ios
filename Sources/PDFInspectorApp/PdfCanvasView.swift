@@ -174,6 +174,7 @@ struct PdfCanvasView: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("canvas.page")
     }
 

@@ -172,9 +172,9 @@ public struct PatternColorSpace: PDFColorSpaceProtocol {
 /// Color conversion helpers matching Android ARGB packing (`0xAARRGGBB`).
 public enum ColorSpaceMath {
     public static func rgb(r: Float, g: Float, b: Float) -> UInt32 {
-        let ri = Int((r * 255.0).rounded(.towardZero))
-        let gi = Int((g * 255.0).rounded(.towardZero))
-        let bi = Int((b * 255.0).rounded(.towardZero))
+        let ri = Int((r * 255.0 + 0.001).rounded(.towardZero))
+        let gi = Int((g * 255.0 + 0.001).rounded(.towardZero))
+        let bi = Int((b * 255.0 + 0.001).rounded(.towardZero))
         let rClamped = UInt32(max(0, min(255, ri)))
         let gClamped = UInt32(max(0, min(255, gi)))
         let bClamped = UInt32(max(0, min(255, bi)))

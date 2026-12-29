@@ -202,7 +202,7 @@ public enum PDFObject: Equatable, Sendable {
         if abs(v - rounded) < 0.0001 {
             return String(Int(rounded))
         }
-        return String(format: "%.4f", v)
+        return String(format: "%.6f", v)
             .replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
     }
